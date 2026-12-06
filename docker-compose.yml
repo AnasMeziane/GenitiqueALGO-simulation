@@ -1,0 +1,30 @@
+# docker compose up --build   ->   http://localhost:8080
+services:
+  backend:
+    build: ./backend
+    environment:
+      # Keep downloads off unless you really need a city that is not bundled (one cached Overpass request).
+      ROUTELAB_ALLOW_OSM_DOWNLOAD: "0"
+      # Optional self-hosted OSRM (fastest-path distances), e.g. http://osrm:5000
+      ROUTELAB_OSRM_URL: ""
+      ROUTELAB_CORS_ORIGINS: "http://localhost:8080"
+    volumes:
+      # The named volume starts as a copy of the image's precomputed matrices and then keeps every
+      # newly computed road matrix across restarts. (Sandbox scenarios themselves live in memory.)
+      - routelab-matrices:/app/data/matrix_cache
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_TILE_URL: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  routelab-matrices:

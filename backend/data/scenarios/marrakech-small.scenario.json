@@ -1,0 +1,97 @@
+{
+ "id": "marrakech-small",
+ "name": "Marrakech · 8 employees",
+ "city": "marrakech",
+ "description": "Small enough to solve exactly — the GA can be checked against the true optimum.",
+ "station": {
+  "lat": 31.6349,
+  "lon": -7.9998,
+  "label": "Bus depot (Bab Doukkala)"
+ },
+ "company": {
+  "lat": 31.6217,
+  "lon": -8.0127,
+  "label": "Atlas Robotics (fictional company)"
+ },
+ "employees": [
+  {
+   "id": "e01",
+   "name": "Sara I.",
+   "pickup": {
+    "lat": 31.6398079,
+    "lon": -8.0299947,
+    "label": "Sara I."
+   }
+  },
+  {
+   "id": "e02",
+   "name": "Karim E.",
+   "pickup": {
+    "lat": 31.6135925,
+    "lon": -7.9932117,
+    "label": "Karim E."
+   }
+  },
+  {
+   "id": "e03",
+   "name": "Amina T.",
+   "pickup": {
+    "lat": 31.6422116,
+    "lon": -8.0114997,
+    "label": "Amina T."
+   }
+  },
+  {
+   "id": "e04",
+   "name": "Malak O.",
+   "pickup": {
+    "lat": 31.6464642,
+    "lon": -7.9942314,
+    "label": "Malak O."
+   }
+  },
+  {
+   "id": "e05",
+   "name": "Hiba K.",
+   "pickup": {
+    "lat": 31.6490105,
+    "lon": -8.0126975,
+    "label": "Hiba K."
+   }
+  },
+  {
+   "id": "e06",
+   "name": "Leila M.",
+   "pickup": {
+    "lat": 31.6525515,
+    "lon": -8.0005856,
+    "label": "Leila M."
+   }
+  },
+  {
+   "id": "e07",
+   "name": "Yasmine D.",
+   "pickup": {
+    "lat": 31.6518545,
+    "lon": -8.0326548,
+    "label": "Yasmine D."
+   }
+  },
+  {
+   "id": "e08",
+   "name": "Ayoub Z.",
+   "pickup": {
+    "lat": 31.6244115,
+    "lon": -8.0294495,
+    "label": "Ayoub Z."
+   }
+  }
+ ],
+ "bus": {
+  "id": "bus-1",
+  "capacity": 50,
+  "average_speed_kmh": 30.0
+ },
+ "fictional": true,
+ "preset": true
+}

@@ -1,0 +1,340 @@
+{
+ "id": "marrakech-large",
+ "name": "Marrakech · 35 employees",
+ "city": "marrakech",
+ "description": "A larger morning: 35! possible pickup orders.",
+ "station": {
+  "lat": 31.6349,
+  "lon": -7.9998,
+  "label": "Bus depot (Bab Doukkala)"
+ },
+ "company": {
+  "lat": 31.6217,
+  "lon": -8.0127,
+  "label": "Atlas Robotics (fictional company)"
+ },
+ "employees": [
+  {
+   "id": "e01",
+   "name": "Dounia M.",
+   "pickup": {
+    "lat": 31.6487133,
+    "lon": -7.9980208,
+    "label": "Dounia M."
+   }
+  },
+  {
+   "id": "e02",
+   "name": "Idris L.",
+   "pickup": {
+    "lat": 31.6271241,
+    "lon": -8.0143161,
+    "label": "Idris L."
+   }
+  },
+  {
+   "id": "e03",
+   "name": "Amina J.",
+   "pickup": {
+    "lat": 31.648909,
+    "lon": -8.0253832,
+    "label": "Amina J."
+   }
+  },
+  {
+   "id": "e04",
+   "name": "Fatima Z.",
+   "pickup": {
+    "lat": 31.6321336,
+    "lon": -7.9965048,
+    "label": "Fatima Z."
+   }
+  },
+  {
+   "id": "e05",
+   "name": "Nadia T.",
+   "pickup": {
+    "lat": 31.64797,
+    "lon": -7.9849228,
+    "label": "Nadia T."
+   }
+  },
+  {
+   "id": "e06",
+   "name": "Malak T.",
+   "pickup": {
+    "lat": 31.630073,
+    "lon": -7.9977426,
+    "label": "Malak T."
+   }
+  },
+  {
+   "id": "e07",
+   "name": "Meryem I.",
+   "pickup": {
+    "lat": 31.6429068,
+    "lon": -8.0076302,
+    "label": "Meryem I."
+   }
+  },
+  {
+   "id": "e08",
+   "name": "Kenza Z.",
+   "pickup": {
+    "lat": 31.6461205,
+    "lon": -7.9995368,
+    "label": "Kenza Z."
+   }
+  },
+  {
+   "id": "e09",
+   "name": "Nabil I.",
+   "pickup": {
+    "lat": 31.6358159,
+    "lon": -8.0310341,
+    "label": "Nabil I."
+   }
+  },
+  {
+   "id": "e10",
+   "name": "Karim C.",
+   "pickup": {
+    "lat": 31.6524304,
+    "lon": -8.0120064,
+    "label": "Karim C."
+   }
+  },
+  {
+   "id": "e11",
+   "name": "Hassan B.",
+   "pickup": {
+    "lat": 31.6299034,
+    "lon": -8.0160062,
+    "label": "Hassan B."
+   }
+  },
+  {
+   "id": "e12",
+   "name": "Walid E.",
+   "pickup": {
+    "lat": 31.6448257,
+    "lon": -8.0070449,
+    "label": "Walid E."
+   }
+  },
+  {
+   "id": "e13",
+   "name": "Hiba O.",
+   "pickup": {
+    "lat": 31.632983,
+    "lon": -7.9809599,
+    "label": "Hiba O."
+   }
+  },
+  {
+   "id": "e14",
+   "name": "Omar A.",
+   "pickup": {
+    "lat": 31.6240866,
+    "lon": -8.0296805,
+    "label": "Omar A."
+   }
+  },
+  {
+   "id": "e15",
+   "name": "Adam F.",
+   "pickup": {
+    "lat": 31.648982,
+    "lon": -8.0052085,
+    "label": "Adam F."
+   }
+  },
+  {
+   "id": "e16",
+   "name": "Noura E.",
+   "pickup": {
+    "lat": 31.6538951,
+    "lon": -7.9900961,
+    "label": "Noura E."
+   }
+  },
+  {
+   "id": "e17",
+   "name": "Hamza A.",
+   "pickup": {
+    "lat": 31.6527916,
+    "lon": -8.0007515,
+    "label": "Hamza A."
+   }
+  },
+  {
+   "id": "e18",
+   "name": "Zakaria O.",
+   "pickup": {
+    "lat": 31.6510274,
+    "lon": -8.0246222,
+    "label": "Zakaria O."
+   }
+  },
+  {
+   "id": "e19",
+   "name": "Bilal M.",
+   "pickup": {
+    "lat": 31.6129973,
+    "lon": -7.9972294,
+    "label": "Bilal M."
+   }
+  },
+  {
+   "id": "e20",
+   "name": "Ilyas R.",
+   "pickup": {
+    "lat": 31.6335619,
+    "lon": -8.0093483,
+    "label": "Ilyas R."
+   }
+  },
+  {
+   "id": "e21",
+   "name": "Lina H.",
+   "pickup": {
+    "lat": 31.6237943,
+    "lon": -7.9918466,
+    "label": "Lina H."
+   }
+  },
+  {
+   "id": "e22",
+   "name": "Mehdi E.",
+   "pickup": {
+    "lat": 31.6376486,
+    "lon": -8.0175074,
+    "label": "Mehdi E."
+   }
+  },
+  {
+   "id": "e23",
+   "name": "Youssef R.",
+   "pickup": {
+    "lat": 31.6255461,
+    "lon": -8.0345004,
+    "label": "Youssef R."
+   }
+  },
+  {
+   "id": "e24",
+   "name": "Imane J.",
+   "pickup": {
+    "lat": 31.6268304,
+    "lon": -8.0275141,
+    "label": "Imane J."
+   }
+  },
+  {
+   "id": "e25",
+   "name": "Salma K.",
+   "pickup": {
+    "lat": 31.6382782,
+    "lon": -7.9805663,
+    "label": "Salma K."
+   }
+  },
+  {
+   "id": "e26",
+   "name": "Aya F.",
+   "pickup": {
+    "lat": 31.6424979,
+    "lon": -7.9817002,
+    "label": "Aya F."
+   }
+  },
+  {
+   "id": "e27",
+   "name": "Yasmine J.",
+   "pickup": {
+    "lat": 31.6411556,
+    "lon": -7.9980816,
+    "label": "Yasmine J."
+   }
+  },
+  {
+   "id": "e28",
+   "name": "Anas S.",
+   "pickup": {
+    "lat": 31.6543894,
+    "lon": -7.9953231,
+    "label": "Anas S."
+   }
+  },
+  {
+   "id": "e29",
+   "name": "Chaima N.",
+   "pickup": {
+    "lat": 31.6511747,
+    "lon": -8.0303968,
+    "label": "Chaima N."
+   }
+  },
+  {
+   "id": "e30",
+   "name": "Samir O.",
+   "pickup": {
+    "lat": 31.6285944,
+    "lon": -8.0005559,
+    "label": "Samir O."
+   }
+  },
+  {
+   "id": "e31",
+   "name": "Sara Z.",
+   "pickup": {
+    "lat": 31.615002,
+    "lon": -7.9796053,
+    "label": "Sara Z."
+   }
+  },
+  {
+   "id": "e32",
+   "name": "Rania I.",
+   "pickup": {
+    "lat": 31.613728,
+    "lon": -7.9887403,
+    "label": "Rania I."
+   }
+  },
+  {
+   "id": "e33",
+   "name": "Ghita Z.",
+   "pickup": {
+    "lat": 31.6469868,
+    "lon": -7.9944842,
+    "label": "Ghita Z."
+   }
+  },
+  {
+   "id": "e34",
+   "name": "Ayoub G.",
+   "pickup": {
+    "lat": 31.6539316,
+    "lon": -8.0155691,
+    "label": "Ayoub G."
+   }
+  },
+  {
+   "id": "e35",
+   "name": "Rachid P.",
+   "pickup": {
+    "lat": 31.6193674,
+    "lon": -7.9860373,
+    "label": "Rachid P."
+   }
+  }
+ ],
+ "bus": {
+  "id": "bus-1",
+  "capacity": 50,
+  "average_speed_kmh": 30.0
+ },
+ "fictional": true,
+ "preset": true
+}

@@ -1,0 +1,10 @@
+[project]
+name = "routelab"
+version = "1.0.0"
+description = "RouteLab — evolving the perfect employee bus route with a Genetic Algorithm on real road networks"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["slow: tests that load the real OSM road graph"]

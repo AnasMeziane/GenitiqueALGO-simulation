@@ -1,0 +1,29 @@
+{
+  "marrakech": {
+    "name": "Marrakech, Morocco",
+    "center": [-8.005, 31.632],
+    "zoom": 13.4,
+    "bbox": [-8.035, 31.61, -7.975, 31.655],
+    "graph": "graphs/marrakech_center.graphml",
+    "default_station": {"lat": 31.6349, "lon": -7.9998, "label": "Bus depot (Bab Doukkala)"},
+    "default_company": {"lat": 31.6217, "lon": -8.0127, "label": "Atlas Robotics (fictional company)"}
+  },
+  "casablanca": {
+    "name": "Casablanca, Morocco",
+    "center": [-7.6192, 33.5883],
+    "zoom": 13.4,
+    "bbox": [-7.65, 33.57, -7.59, 33.605],
+    "graph": null,
+    "default_station": {"lat": 33.5893, "lon": -7.6045, "label": "Bus depot"},
+    "default_company": {"lat": 33.5833, "lon": -7.6325, "label": "Company (fictional)"}
+  },
+  "fes": {
+    "name": "Fès, Morocco",
+    "center": [-5.0003, 34.0331],
+    "zoom": 13.4,
+    "bbox": [-5.03, 34.015, -4.97, 34.05],
+    "graph": null,
+    "default_station": {"lat": 34.0377, "lon": -5.0004, "label": "Bus depot"},
+    "default_company": {"lat": 34.0222, "lon": -5.0142, "label": "Company (fictional)"}
+  }
+}
