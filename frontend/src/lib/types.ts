@@ -151,7 +151,26 @@ export interface BenchmarkRun {
   status: string;
   gap_percent: number | null;
   best_genes: Genes;
-  move_evaluations: number | null;
+  initial_distance_m: number | null;
+  extra: Record<string, number | string | null>;
+}
+
+/** Paired GA vs SA comparison on one instance (same seeds, same budget). */
+export interface ComparisonRow {
+  instance: string;
+  pairs: number;
+  sa_wins: number;
+  ga_wins: number;
+  ties: number;
+  mean_difference_m: number; // SA - GA (negative: SA shorter)
+  median_difference_m: number;
+  wilcoxon_p: number | null;
+  wilcoxon_method: string | null;
+  min_attainable_p: number;
+  a12_sa_shorter: number | null;
+  a12_magnitude: string | null;
+  alpha: number;
+  verdict: "sa_better" | "ga_better" | "no_significant_difference";
 }
 
 export interface BenchmarkInstanceInfo {
@@ -178,6 +197,8 @@ export interface BenchmarkReport {
     seeds: number[];
     evaluation_budget: number | null;
     ga: Record<string, unknown>;
+    sa?: Record<string, unknown>;
+    shared_initial_route?: boolean;
   };
   environment: Record<string, string>;
   instances: BenchmarkInstanceInfo[];
@@ -187,8 +208,99 @@ export interface BenchmarkReport {
     checkpoints: number[];
     curves: Record<string, Record<string, { mean: (number | null)[]; min: (number | null)[]; max: (number | null)[] }>>;
   };
+  comparison?: ComparisonRow[];
   total_runtime_s: number;
   notes: string[];
+}
+
+// ---------------------------------------------------------------- Simulated Annealing records
+export type AcceptanceReason = "improved" | "equal" | "accepted_worse" | "rejected";
+
+export interface TemperatureCalibration {
+  method: "automatic" | "manual";
+  samples: number;
+  positive_samples: number;
+  representative_delta: number | null;
+  median_positive_delta: number | null;
+  target_acceptance: number;
+  initial_temperature: number;
+  min_temperature: number;
+  cooling_schedule: string;
+  cooling_parameter: number;
+  planned_levels: number | null;
+  fitted_to_budget: boolean;
+  fallback: boolean;
+  note: string;
+}
+
+export interface AnnealingMove {
+  iteration: number;
+  level: number;
+  temperature: number;
+  operator: "swap" | "inversion" | "insertion";
+  positions: [number, number];
+  before: Genes;
+  after: Genes;
+  current_distance: number;
+  candidate_distance: number;
+  delta: number;
+  probability: number;
+  random_value: number | null;
+  decision: AcceptanceReason;
+  best_so_far_distance: number;
+  new_best: boolean;
+}
+
+export interface AnnealingSnapshot {
+  level: number;
+  temperature: number;
+  iteration: number;
+  evaluations: number;
+  current_genes: Genes;
+  current_distance: number;
+  best_so_far_genes: Genes;
+  best_so_far_distance: number;
+  proposed: number;
+  accepted_improving: number;
+  accepted_equal: number;
+  accepted_worse: number;
+  rejected: number;
+  acceptance_rate: number;
+  uphill_acceptance_rate: number | null;
+  mean_uphill_probability: number | null;
+  mean_positive_delta: number | null;
+  level_min_distance: number;
+  level_max_distance: number;
+  elapsed_s: number;
+  improved: boolean;
+}
+
+/** (iteration, current distance, best-so-far distance, temperature) */
+export type TracePoint = [number, number, number, number];
+
+export interface SensitivityRow {
+  algorithm: string;
+  neighborhood: string;
+  cooling_schedule: string | null;
+  mean_m: number;
+  std_m: number;
+  best_m: number;
+  worst_m: number;
+  mean_runtime_s: number;
+  mean_acceptance_rate?: number;
+  mean_initial_temperature?: number;
+}
+
+export interface SensitivityStudy {
+  format: string;
+  instance: string;
+  n_employees: number;
+  seeds: number[];
+  evaluation_budget: number;
+  shared_initial_route: boolean;
+  fixed: Record<string, unknown>;
+  rows: SensitivityRow[];
+  environment: Record<string, string>;
 }
 
 export interface StoryBundle {
@@ -215,8 +327,21 @@ export interface StoryBundle {
   };
   demo_reproduction: ReproductionEvent;
   mutation_demos: MutationDemo[];
-  baselines: Record<string, RouteGeometryDTO>;
-  race: { speed_kmh: number; random: RouteGeometryDTO; ga: RouteGeometryDTO };
+  sa: {
+    config: Record<string, number | string | null | boolean>;
+    seed: number;
+    summary: { best_genes: Genes; best_distance_m: number; evaluations: number; runtime_s: number; extra: Record<string, number | string | null> };
+    event_counts: Record<string, number>;
+    initial: { genes: Genes; distance_m: number; source: string };
+    calibration: TemperatureCalibration;
+    snapshots: AnnealingSnapshot[];
+    moves: AnnealingMove[];
+    trace: TracePoint[];
+    stop_reason: string;
+    neighbor_demos: MutationDemo[];
+  };
+  race: { speed_kmh: number; random: RouteGeometryDTO; ga: RouteGeometryDTO; sa: RouteGeometryDTO };
   benchmark: BenchmarkReport;
   scaling: BenchmarkReport;
+  sa_sensitivity: SensitivityStudy;
 }

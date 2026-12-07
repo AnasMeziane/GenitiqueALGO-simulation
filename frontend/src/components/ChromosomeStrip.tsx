@@ -5,12 +5,13 @@ export const ORIGIN_COLOR: Record<string, string> = {
   p1: "#3b82f6", // parent 1 = blue
   p2: "#fb923c", // parent 2 = orange
   mut: "#c084fc", // mutation = purple
+  sa: "#d28e05", // simulated annealing move = amber (ALG_COLOR.simulated_annealing)
   plain: "#22d3ee",
 };
 
 export interface GeneCell {
   gene: number | null;
-  origin?: CellOrigin | "mut" | "plain";
+  origin?: CellOrigin | "mut" | "sa" | "plain";
   emphasis?: boolean;
   muted?: boolean;
   struck?: boolean;

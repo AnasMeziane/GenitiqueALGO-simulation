@@ -53,7 +53,7 @@ class OptimizationResult:
     status: str = "completed"  # completed | cancelled
     convergence: list[tuple[int, float]] = field(default_factory=list)  # (evaluations, best-so-far)
     config: dict[str, Any] = field(default_factory=dict)
-    history: Optional[OptimizationHistory] = None
+    history: Optional[Any] = None  # OptimizationHistory (GA) or AnnealingHistory (SA)
     extra: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> dict:
@@ -116,8 +116,13 @@ class BaseOptimizer(ABC):
         max_evaluations: Optional[int] = None,
         listener: Optional[EventListener] = None,
         cancel: Optional[CancelToken] = None,
+        initial_solution: Optional[Genes] = None,
     ) -> OptimizationResult:
-        ...
+        """Minimise the route length on ``matrix``.
+
+        ``initial_solution`` (optional) is a valid pickup order the search starts from:
+        Simulated Annealing's current route, or one member of the GA's initial population.
+        """
 
     @staticmethod
     def _emit(listener: Optional[EventListener], event: SimulationEvent) -> None:

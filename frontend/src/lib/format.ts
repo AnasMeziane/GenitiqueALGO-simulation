@@ -57,23 +57,16 @@ export function humanTime(count: bigint, perSecond: number): string {
 export const pct = (x: number, digits = 1) => `${x.toFixed(digits)}%`;
 
 export const ALG_LABEL: Record<string, string> = {
-  random_search: "Random Search",
-  nearest_neighbor: "Nearest Neighbor",
-  nearest_neighbor_2opt: "NN + 2-Opt",
   genetic: "Genetic Algorithm",
-  brute_force: "Brute Force",
-  held_karp: "Exact (Held-Karp)",
+  simulated_annealing: "Simulated Annealing",
 };
+export const ALG_SHORT: Record<string, string> = { genetic: "GA", simulated_annealing: "SA" };
 
-// Categorical palette (validated with the dataviz validator, dark surface #0a1020:
-// lightness band, chroma, CVD adjacent ΔE >= 11, normal-vision ΔE >= 21, contrast >= 3:1).
-// Fixed order, assigned by entity — never by rank.
-export const ALG_ORDER = ["genetic", "nearest_neighbor", "nearest_neighbor_2opt", "random_search", "brute_force"];
+// The two competing optimizers. Blue vs amber stays distinguishable under the common colour-vision
+// deficiencies (both values come from the palette validated with the dataviz validator on #0a1020),
+// and every chart also labels the series by name. Fixed order, assigned by entity — never by rank.
+export const ALG_ORDER = ["genetic", "simulated_annealing"];
 export const ALG_COLOR: Record<string, string> = {
   genetic: "#338ced",
-  nearest_neighbor: "#e76624",
-  nearest_neighbor_2opt: "#00a888",
-  random_search: "#d28e05",
-  brute_force: "#e24d8b",
-  held_karp: "#e24d8b",
+  simulated_annealing: "#d28e05",
 };

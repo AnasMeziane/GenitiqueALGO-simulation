@@ -24,6 +24,7 @@ from typing import Optional
 import numpy as np
 
 from ..distance.matrix import DistanceMatrix
+from ..domain.problem import Route
 from ..simulation.events import (
     BestSolutionImproved,
     CrossoverStarted,
@@ -87,7 +88,7 @@ class GeneticAlgorithm(BaseOptimizer):
 
     # ------------------------------------------------------------------ main loop
     def optimize(self, matrix: DistanceMatrix, *, seed=None, max_evaluations=None, listener=None,
-                 cancel: Optional[CancelToken] = None) -> OptimizationResult:
+                 cancel: Optional[CancelToken] = None, initial_solution=None) -> OptimizationResult:
         cfg = self.config
         matrix.validate_reachability()
         n = matrix.n_employees
@@ -101,6 +102,9 @@ class GeneticAlgorithm(BaseOptimizer):
         if max_evaluations is not None:
             init_size = max(2, min(init_size, max_evaluations))
         genes_arr = np.array([rng.permutation(n) + 1 for _ in range(init_size)], dtype=np.int64)
+        if initial_solution is not None:  # shared starting route: it joins the random initial population
+            Route.validate_genes(initial_solution, n)
+            genes_arr[0] = np.asarray(initial_solution, dtype=np.int64)
         dists = matrix.batch_route_lengths(genes_arr)
         pop = Population([Chromosome(tuple(int(x) for x in g), float(d)) for g, d in zip(genes_arr, dists)])
         for c in pop.members:

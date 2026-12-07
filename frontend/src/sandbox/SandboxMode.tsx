@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Stat } from "../components/Counter";
 import { PlaybackBar } from "../components/PlaybackBar";
-import { api, ApiError, type GAConfigIn, type JobInfo, type PrepareResult, type StreamMessage } from "../lib/api";
+import { api, ApiError, type AlgorithmId, type GAConfigIn, type JobInfo, type PrepareResult, type SAConfigIn, type StreamMessage } from "../lib/api";
+import { DECISION, heat, temperatureColor, temperatureWord } from "../lib/annealing";
 import { boundsOf } from "../lib/geo";
-import { duration, km, pct } from "../lib/format";
+import { ALG_COLOR, ALG_LABEL, duration, km, pct } from "../lib/format";
 import { startAnimationLoop } from "../lib/playback";
 import { shapeFromDTO, type RouteShape } from "../lib/routeGeometry";
-import type { GenerationSnapshot, LonLat, RouteGeometryDTO } from "../lib/types";
+import type { AnnealingSnapshot, GenerationSnapshot, LonLat, RouteGeometryDTO, TemperatureCalibration } from "../lib/types";
 import { clearLayer, setLine } from "../map/layers";
 import { MapCanvas } from "../map/MapCanvas";
 import { createMarker, type PlaceMarker } from "../map/markers";
@@ -22,6 +23,7 @@ interface Emp { id: string; name: string; lat: number; lon: number }
 interface Cities { [id: string]: { name: string; center: [number, number]; zoom: number; offline: boolean; default_station: { lat: number; lon: number; label: string }; default_company: { lat: number; lon: number; label: string } } }
 
 const DEFAULT_GA: GAConfigIn = { population_size: 100, generations: 250, tournament_size: 3, crossover_rate: 0.9, mutation_rate: 0.3, mutation_operator: "inversion", elite_count: 2, stagnation_limit: null, record_reproductions_per_generation: 1 };
+const DEFAULT_SA: SAConfigIn = { initial_temperature: null, initial_acceptance: 0.8, final_temperature_ratio: 0.001, cooling_schedule: "geometric", iterations_per_temperature: 100, max_iterations: 25_000, stagnation_limit: null, neighborhood: "swap" };
 let empCounter = 0;
 const newId = () => `u${Date.now().toString(36)}${(empCounter++).toString(36)}`;
 
@@ -44,6 +46,8 @@ export function SandboxMode() {
   const [importText, setImportText] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [ga, setGa] = useState<GAConfigIn>(DEFAULT_GA);
+  const [algorithm, setAlgorithm] = useState<AlgorithmId>("genetic");
+  const [sa, setSa] = useState<SAConfigIn>(DEFAULT_SA);
   const [seed, setSeed] = useState<number | null>(42);
   const [provider, setProvider] = useState<"road" | "euclidean">("road");
   const [advanced, setAdvanced] = useState(false);
@@ -55,6 +59,10 @@ export function SandboxMode() {
   const [job, setJob] = useState<JobInfo | null>(null);
   const [scenarioId, setScenarioId] = useState<string | null>(null);
   const [snaps, setSnaps] = useState<GenerationSnapshot[]>([]);
+  const [levels, setLevels] = useState<AnnealingSnapshot[]>([]);
+  const [calibration, setCalibration] = useState<TemperatureCalibration | null>(null);
+  const [runAlg, setRunAlg] = useState<AlgorithmId>("genetic");
+  const [replayWhich, setReplayWhich] = useState<"best_so_far" | "current">("best_so_far");
   const [route, setRoute] = useState<RouteGeometryDTO | null>(null);
   const [replayGen, setReplayGen] = useState<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -95,6 +103,8 @@ export function SandboxMode() {
     setPhase("idle");
     setJob(null);
     setSnaps([]);
+    setLevels([]);
+    setCalibration(null);
     setRoute(null);
     setReplayGen(null);
     setPrep(null);
@@ -256,11 +266,13 @@ export function SandboxMode() {
       const p = await api.prepare(sc.id, provider);
       setPrep(p);
       setPhase("running");
-      const j = await api.runOptimization({ scenario_id: sc.id, provider, algorithm: "genetic", seed, ga });
+      const j = await api.runOptimization({ scenario_id: sc.id, provider, algorithm, seed, ga, sa });
+      setRunAlg(algorithm);
       setJob(j);
       const ws = new WebSocket(api.streamUrl(j.id));
       wsRef.current = ws;
       const buffer: GenerationSnapshot[] = [];
+      const levelBuffer: AnnealingSnapshot[] = [];
       let flush = 0;
       let finished = false;
       const finish = (m: JobInfo) => {
@@ -270,7 +282,10 @@ export function SandboxMode() {
         setPhase(m.status === "completed" ? "done" : m.status === "cancelled" ? "cancelled" : "failed");
         if (m.status === "failed") setError(m.error ?? "optimization failed");
         if (m.status === "completed") api.optimizationRoute(m.id).then(setRoute).catch(() => undefined);
-        api.history(m.id).then((h) => setSnaps(h.snapshots)).catch(() => undefined);
+        api.history(m.id).then((h) => {
+          if (h.kind === "annealing") { setLevels(h.snapshots); setCalibration(h.calibration); }
+          else setSnaps(h.snapshots);
+        }).catch(() => undefined);
       };
       // Fallback when the live stream is unavailable (e.g. a proxy without WebSocket upgrade):
       // poll the job status and load the full history once it ends. The run itself is unaffected.
@@ -291,6 +306,9 @@ export function SandboxMode() {
         if (m.type === "generation") {
           buffer.push(m.snapshot);
           if (!flush) flush = window.setTimeout(() => { flush = 0; setSnaps((s) => [...s, ...buffer.splice(0)]); }, 120);
+        } else if (m.type === "level") {
+          levelBuffer.push(m.snapshot);
+          if (!flush) flush = window.setTimeout(() => { flush = 0; setLevels((s) => [...s, ...levelBuffer.splice(0)]); }, 120);
         } else if (m.type === "improved") requestRoute(sc.id, m.genes);
         else if (m.type === "status") finish(m);
         else if (m.type === "progress") setJob((jj) => (jj ? { ...jj, progress: m.progress, message: m.message } : jj));
@@ -315,24 +333,33 @@ export function SandboxMode() {
   // replay a past generation's best-so-far route (backend returns the actual chromosome geometry)
   useEffect(() => {
     if (replayGen === null || !job || phase !== "done") return;
-    const id = window.setTimeout(() => api.optimizationRoute(job.id, replayGen).then(setRoute).catch(() => undefined), 60);
+    const id = window.setTimeout(() => api.optimizationRoute(job.id, replayGen, replayWhich).then(setRoute).catch(() => undefined), 60);
     return () => clearTimeout(id);
-  }, [replayGen, job, phase]);
+  }, [replayGen, job, phase, replayWhich]);
 
   // draw route
   const shape: RouteShape | null = useMemo(() => (route ? shapeFromDTO(route) : null), [route]);
   useEffect(() => {
     if (!map) return;
     if (!shape) return clearLayer(map, "sb-route");
-    setLine(map, "sb-route", shape.coords, { "line-color": phase === "done" ? COLORS.improved : COLORS.route, "line-width": 3.5, "line-opacity": 0.9 }, { glow: phase === "done" ? COLORS.improved : COLORS.route });
+    const color = phase === "done" ? (replayWhich === "current" && runAlg === "simulated_annealing" ? ALG_COLOR.simulated_annealing : COLORS.improved) : runAlg === "simulated_annealing" ? ALG_COLOR.simulated_annealing : COLORS.route;
+    setLine(map, "sb-route", shape.coords, { "line-color": color, "line-width": 3.5, "line-opacity": 0.9 }, { glow: color });
     const order = new Map(route!.genes.map((g, k) => [g, k + 1]));
     markersRef.current.forEach((m) => {
       if (m.kind === "employee") { const s = m.el.querySelector("span"); if (s) s.textContent = String(order.get(m.index) ?? m.index); }
     });
-  }, [map, shape, phase, route]);
+  }, [map, shape, phase, route, replayWhich, runAlg]);
 
+  const isSA = runAlg === "simulated_annealing";
   const last = snaps[snaps.length - 1];
-  const chart = useMemo(() => snaps.map((s) => ({ g: s.generation, best: s.best_so_far_distance / 1000, mean: s.mean_distance / 1000 })), [snaps]);
+  const lastLevel = levels[levels.length - 1];
+  const chart = useMemo(
+    () => (isSA ? levels.map((s) => ({ g: s.level, best: s.best_so_far_distance / 1000, mean: s.current_distance / 1000 })) : snaps.map((s) => ({ g: s.generation, best: s.best_so_far_distance / 1000, mean: s.mean_distance / 1000 }))),
+    [snaps, levels, isSA],
+  );
+  const steps = isSA ? levels.length : snaps.length;
+  const t0 = calibration?.initial_temperature ?? levels[0]?.temperature ?? 1;
+  const tMin = calibration?.min_temperature ?? (levels.length ? levels[levels.length - 1].temperature : 0.001);
   const busy = phase === "preparing" || phase === "running";
 
   return (
@@ -391,8 +418,34 @@ export function SandboxMode() {
         </div>
 
         <div className="panel p-4">
-          <div className="label">Genetic Algorithm</div>
-          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+          <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label="Optimization algorithm">
+            {(["genetic", "simulated_annealing"] as const).map((a) => (
+              <button key={a} role="radio" aria-checked={algorithm === a} className={`btn justify-center !text-[11px] ${algorithm === a ? "btn-active" : ""}`} style={algorithm === a ? { borderColor: ALG_COLOR[a] } : undefined} onClick={() => setAlgorithm(a)}>
+                <span className="h-2 w-2 rounded-full" style={{ background: ALG_COLOR[a] }} /> {ALG_LABEL[a]}
+              </button>
+            ))}
+          </div>
+          {algorithm === "simulated_annealing" && (
+            <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+              <label>Iterations<input type="number" className="field mt-0.5" min={1} max={2000000} step={1000} value={sa.max_iterations ?? ""} onChange={(e) => setSa({ ...sa, max_iterations: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+              <label>Moves per temperature<input type="number" className="field mt-0.5" min={1} max={100000} value={sa.iterations_per_temperature} onChange={(e) => setSa({ ...sa, iterations_per_temperature: Number(e.target.value) })} /></label>
+              <label>Neighbour move<select className="field mt-0.5" value={sa.neighborhood} onChange={(e) => setSa({ ...sa, neighborhood: e.target.value as SAConfigIn["neighborhood"] })}><option value="swap">swap</option><option value="inversion">inversion</option><option value="insertion">insertion</option><option value="mixed">mixed</option></select></label>
+              <label>Seed<input type="number" className="field mt-0.5" value={seed ?? ""} placeholder="random" onChange={(e) => setSeed(e.target.value === "" ? null : Number(e.target.value))} /></label>
+            </div>
+          )}
+          {algorithm === "simulated_annealing" && advanced && (
+            <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+              <label>Cooling<select className="field mt-0.5" value={sa.cooling_schedule} onChange={(e) => setSa({ ...sa, cooling_schedule: e.target.value as SAConfigIn["cooling_schedule"] })}><option value="geometric">geometric (T×α)</option><option value="linear">linear (T−step)</option></select></label>
+              <label>Start temperature (m)<input type="number" className="field mt-0.5" min={0} value={sa.initial_temperature ?? ""} placeholder="automatic" onChange={(e) => setSa({ ...sa, initial_temperature: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+              <label title="Probability that a typical worsening move is accepted at the start (automatic calibration)">Start acceptance<input type="number" step={0.05} className="field mt-0.5" min={0.05} max={0.99} value={sa.initial_acceptance} onChange={(e) => setSa({ ...sa, initial_acceptance: Number(e.target.value) })} /></label>
+              <label title="Final temperature = start temperature × this ratio">T_min / T₀<input type="number" step={0.0005} className="field mt-0.5" min={0.00001} max={0.5} value={sa.final_temperature_ratio} onChange={(e) => setSa({ ...sa, final_temperature_ratio: Number(e.target.value) })} /></label>
+              <label>Stop if stuck (moves)<input type="number" className="field mt-0.5" min={1} value={sa.stagnation_limit ?? ""} placeholder="off" onChange={(e) => setSa({ ...sa, stagnation_limit: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+              <label>Distances<select className="field mt-0.5" value={provider} onChange={(e) => setProvider(e.target.value as "road" | "euclidean")}><option value="road">road network</option><option value="euclidean">straight line (teaching)</option></select></label>
+              <p className="col-span-2 text-[11px] leading-snug text-ink-400">Temperatures are in metres, like the route. Leave the start temperature empty to calibrate it from sampled moves; the cooling rate is then fitted so the last level runs at T_min.</p>
+            </div>
+          )}
+          {algorithm === "genetic" && (<>
+          <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
             <label>Generations<input type="number" className="field mt-0.5" min={1} max={2000} value={ga.generations} onChange={(e) => setGa({ ...ga, generations: Number(e.target.value) })} /></label>
             <label>Population<input type="number" className="field mt-0.5" min={4} max={400} value={ga.population_size} onChange={(e) => setGa({ ...ga, population_size: Number(e.target.value) })} /></label>
             <label>Mutation<select className="field mt-0.5" value={ga.mutation_operator} onChange={(e) => setGa({ ...ga, mutation_operator: e.target.value as GAConfigIn["mutation_operator"] })}><option value="inversion">inversion</option><option value="swap">swap</option><option value="insertion">insertion</option></select></label>
@@ -410,6 +463,12 @@ export function SandboxMode() {
               <label>Stop if stuck (gens)<input type="number" className="field mt-0.5" min={1} value={ga.stagnation_limit ?? ""} placeholder="off" onChange={(e) => setGa({ ...ga, stagnation_limit: e.target.value === "" ? null : Number(e.target.value) })} /></label>
               <label>Distances<select className="field mt-0.5" value={provider} onChange={(e) => setProvider(e.target.value as "road" | "euclidean")}><option value="road">road network</option><option value="euclidean">straight line (teaching)</option></select></label>
             </div>
+          )}
+          </>)}
+          {algorithm === "simulated_annealing" && (
+            <button className="mt-2 flex items-center gap-1 text-[11px] text-ink-400 hover:text-ink-200" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced}>
+              <ChevronDown size={12} className={advanced ? "rotate-180" : ""} /> Advanced
+            </button>
           )}
           {error && <div className="mt-3 rounded-lg border border-bad/40 bg-bad/10 p-2 text-xs text-bad" role="alert">{error}</div>}
           <div className="mt-3 flex gap-2">
@@ -440,12 +499,31 @@ export function SandboxMode() {
                 {Math.round(prep.asymmetry_ratio * 100)}% asymmetric · max snap {Math.max(...prep.snapped.map((s) => s.snap_distance_m)).toFixed(0)} m
               </div>
             )}
-            {last && (
+            {!isSA && last && (
               <div className="mt-3 grid grid-cols-2 gap-3">
                 <Stat label="Generation">{last.generation}</Stat>
                 <Stat label="Best so far" tone="route">{km(last.best_so_far_distance)}</Stat>
                 <Stat label="Improvement" tone="good">{pct(((snaps[0].best_so_far_distance - last.best_so_far_distance) / snaps[0].best_so_far_distance) * 100)}</Stat>
                 <Stat label="Diversity">{last.diversity.toFixed(2)}</Stat>
+              </div>
+            )}
+            {isSA && lastLevel && (() => {
+              const shown = replayGen !== null && levels[replayGen] ? levels[replayGen] : lastLevel;
+              const f = heat(shown.temperature, t0, tMin);
+              return (
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <Stat label="Level · iteration">{shown.level} <span className="text-xs text-ink-400">· {shown.iteration.toLocaleString("en-US")}</span></Stat>
+                  <Stat label="Temperature"><span style={{ color: temperatureColor(f) }}>{shown.temperature >= 10 ? shown.temperature.toFixed(0) : shown.temperature.toFixed(2)} m</span> <span className="text-xs" style={{ color: temperatureColor(f) }}>{temperatureWord(f)}</span></Stat>
+                  <Stat label="Current route">{km(shown.current_distance)}</Stat>
+                  <Stat label="Best so far ★" tone="good">{km(shown.best_so_far_distance)}</Stat>
+                  <Stat label="Accepted (level)">{Math.round(shown.acceptance_rate * 100)}%</Stat>
+                  <Stat label="Uphill accepted ↑"><span style={{ color: DECISION.accepted_worse.color }}>{shown.accepted_worse}</span> <span className="text-xs text-ink-400">/ {shown.accepted_worse + shown.rejected}</span></Stat>
+                </div>
+              );
+            })()}
+            {isSA && calibration && (
+              <div className="mt-2 text-[11px] leading-relaxed text-ink-400">
+                T₀ = {calibration.initial_temperature.toFixed(0)} m ({calibration.method === "automatic" ? `calibrated from ${calibration.samples} moves, mean worsening ${Math.round(calibration.representative_delta ?? 0)} m, p₀ = ${calibration.target_acceptance}` : "set by hand"}) · {calibration.cooling_schedule} cooling, parameter {calibration.cooling_parameter.toPrecision(4)} · T_min = {calibration.min_temperature.toFixed(2)} m
               </div>
             )}
             {chart.length > 1 && (
@@ -455,16 +533,25 @@ export function SandboxMode() {
                     <XAxis dataKey="g" type="number" domain={[0, "dataMax"]} tickCount={6} minTickGap={24} tick={{ fontSize: 10, fill: "#8b9ab8" }} stroke="#22304f" />
                     <YAxis domain={["auto", "auto"]} tick={{ fontSize: 10, fill: "#8b9ab8" }} stroke="#22304f" />
                     <Tooltip contentStyle={{ background: "#0e1629", border: "1px solid #22304f", fontSize: 12 }} formatter={(v) => `${Number(v).toFixed(2)} km`} />
-                    <Line dataKey="mean" stroke="#94a3b8" dot={false} strokeWidth={1.2} isAnimationActive={false} name="mean" />
-                    <Line dataKey="best" stroke="#22d3ee" dot={false} strokeWidth={2} type="stepAfter" isAnimationActive={false} name="best so far" />
+                    <Line dataKey="mean" stroke={isSA ? ALG_COLOR.simulated_annealing : "#94a3b8"} dot={false} strokeWidth={1.2} isAnimationActive={false} name={isSA ? "current route" : "mean"} />
+                    <Line dataKey="best" stroke={isSA ? COLORS.improved : "#22d3ee"} dot={false} strokeWidth={2} type="stepAfter" isAnimationActive={false} name="best so far" />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
             )}
-            {phase === "done" && snaps.length > 1 && (
+            {phase === "done" && steps > 1 && (
               <div className="mt-3">
-                <div className="label">Replay generation {replayGen ?? snaps.length - 1}</div>
-                <input type="range" min={0} max={snaps.length - 1} value={replayGen ?? snaps.length - 1} onChange={(e) => setReplayGen(Number(e.target.value))} className="w-full" aria-label="Replay generation" />
+                <div className="flex items-center justify-between">
+                  <div className="label">Replay {isSA ? "temperature level" : "generation"} {replayGen ?? steps - 1}</div>
+                  {isSA && (
+                    <div className="flex gap-1" role="radiogroup" aria-label="Route to show">
+                      {(["best_so_far", "current"] as const).map((w) => (
+                        <button key={w} role="radio" aria-checked={replayWhich === w} className={`btn !px-2 !py-0.5 !text-[11px] ${replayWhich === w ? "btn-active" : ""}`} onClick={() => { setReplayWhich(w); setReplayGen((g) => g ?? steps - 1); }}>{w === "current" ? "current" : "★ best"}</button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <input type="range" min={0} max={steps - 1} value={replayGen ?? steps - 1} onChange={(e) => setReplayGen(Number(e.target.value))} className="w-full" aria-label={isSA ? "Replay temperature level" : "Replay generation"} />
               </div>
             )}
             {phase === "done" && job && (

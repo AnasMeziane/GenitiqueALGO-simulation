@@ -1,5 +1,7 @@
-import { factorial, humanTime, km } from "../lib/format";
+import { annealingSummary } from "../lib/annealing";
+import { factorial, humanTime, km, pct } from "../lib/format";
 import type { ChapterDef } from "./context";
+import { ChapterAcceptance, ChapterAnnealIdea, ChapterAnnealing } from "./chapters/Annealing";
 import { ChapterSix } from "./chapters/Crossover";
 import { ChapterEight, convergenceSummary } from "./chapters/Evolution";
 import { ChapterThree } from "./chapters/Factorial";
@@ -89,20 +91,107 @@ export const CHAPTERS: ChapterDef[] = [
     },
   },
   {
-    id: "race", number: 9, title: "The final race", Component: ChapterNine,
-    beats: () => [
-      { caption: "Two buses, same speed, same employees. Bus A: the random order. Bus B: the GA's best route.", duration: 4500 },
-      { caption: "Go!", duration: 23000 },
-      { caption: "Same bus, same streets — only the order changed.", duration: 7000 },
+    id: "annealing-idea", number: 9, title: "One route, slowly cooling", Component: ChapterAnnealIdea,
+    beats: (b) => [
+      { caption: "A very different idea comes from metallurgy: Simulated Annealing.", duration: 5500 },
+      { caption: `No population this time. It keeps a single route — the random morning from the start, ${km(b.sa.initial.distance_m, 1)} — and keeps nudging it.`, duration: 7000 },
+      { caption: "A nudge is a neighbour: a small change of the order. The simplest one swaps two employees.", duration: 7500 },
+      { caption: "Other neighbours reverse a stretch of the route, or move one employee elsewhere.", duration: 9000 },
+      { caption: "Every neighbour is scored with exactly the GA's road distance. Then a rule decides: keep it — or not?", duration: 6000 },
     ],
   },
   {
-    id: "verdict", number: 10, title: "Did evolution really win?", Component: ChapterTen, dimMap: true,
+    id: "acceptance", number: 10, title: "Better? Keep it. Worse? Maybe.", Component: ChapterAcceptance,
+    beats: (b) => [
+      { caption: "Shorter neighbour? It is always accepted.", duration: 6000 },
+      { caption: "Longer? It may still be accepted, with probability e^(−Δ/T). Here the dice said yes: the route got worse — on purpose.", duration: 9000 },
+      { caption: "Another longer neighbour. This time the dice said no.", duration: 6500 },
+      { caption: "T is the temperature, measured in metres like the routes. Hot: most uphill steps pass. Cold: almost none.", duration: 9000 },
+      { caption: "Every mark is a real move of the recorded run. As it cools, only smaller and smaller detours get through.", duration: 9000 },
+      { caption: `The start temperature is calibrated: ${b.sa.calibration.samples} test moves, a typical worsening move accepted ${Math.round(b.sa.calibration.target_acceptance * 100)}% of the time.`, duration: 9000 },
+    ],
+  },
+  {
+    id: "annealing", number: 11, title: "Annealing in action", Component: ChapterAnnealing,
+    beats: (b) => {
+      const s = annealingSummary(b.sa.snapshots);
+      return [
+        { caption: "Level 0: hot. The current route wanders — uphill as often as down.", duration: 4500 },
+        { caption: "The real recorded run, temperature level by temperature level. Watch the dashed route calm down as it cools.", duration: 22000 },
+        { caption: `Frozen: ${km(s.last.best_so_far_distance)} — ${pct(((b.sa.initial.distance_m - s.last.best_so_far_distance) / b.sa.initial.distance_m) * 100)} shorter than the random start, with the same ${b.sa.summary.evaluations.toLocaleString("en-US")} evaluations as the GA.`, duration: 6000 },
+        { caption: "The current route was often worse than the best one already found — so SA always returns the best-so-far route.", duration: 8000 },
+      ];
+    },
+  },
+  {
+    id: "race", number: 12, title: "The final race", Component: ChapterNine,
     beats: () => [
-      { caption: "A fair test: four algorithms, the same road matrix, the same evaluation budget, ten seeds.", duration: 6000 },
-      { caption: "Solution quality: every dot is a real run.", duration: 9000 },
-      { caption: "Speed is a separate question — and the algorithm race shows how each one searches.", duration: 10000 },
+      { caption: "Three buses, same speed, same employees: the random order, the GA's best route and Simulated Annealing's best route.", duration: 5500 },
+      { caption: "Go!", duration: 23000 },
+      { caption: "Same bus, same streets — only the order changed. But one race is one seed.", duration: 7500 },
+    ],
+  },
+  {
+    id: "verdict", number: 13, title: "Evolution or annealing?", Component: ChapterTen, dimMap: true,
+    beats: (b) => [
+      { caption: "Two recorded runs. To compare algorithms we need many — with identical conditions.", duration: 6000 },
+      { caption: `${b.benchmark.config.seeds.length} seeds per scenario, the same road matrix, the same budget, the same starting routes. Every dot is a real run.`, duration: 9000 },
+      { caption: "How fast does each one improve, for the same number of route evaluations — and at what cost in time?", duration: 10000 },
+      { caption: "Seed by seed, head to head — with a statistical test, and a look at how much the move choice matters.", duration: 11000 },
       { caption: "The verdict — written from the measured numbers.", duration: 14000 },
     ],
   },
 ];
+
+// ------------------------------------------------------------------ story tracks
+/** A story track is an ordered selection of chapters, chosen from the Home screen. */
+export type TrackId = "full" | "ga" | "sa" | "compare";
+
+export interface StoryTrack {
+  id: TrackId;
+  title: string;
+  tagline: string;
+  description: string;
+  chapterIds: string[];
+  /** a track that naturally follows this one, offered at the end */
+  next?: TrackId;
+}
+
+const INTRO = ["morning", "inefficient", "possibilities"];
+
+export const TRACKS: Record<TrackId, StoryTrack> = {
+  ga: {
+    id: "ga", title: "Genetic Algorithm", tagline: "A population of routes evolves",
+    description: "Chromosomes, tournament selection, order crossover, mutation — and the recorded run, generation by generation.",
+    chapterIds: [...INTRO, "evolve", "selection", "crossover", "mutation", "generations"], next: "sa",
+  },
+  sa: {
+    id: "sa", title: "Simulated Annealing", tagline: "One route, slowly cooling",
+    description: "Neighbour moves, the Metropolis rule, temperature and its calibration — and the recorded run, level by level.",
+    chapterIds: [...INTRO, "annealing-idea", "acceptance", "annealing"], next: "compare",
+  },
+  compare: {
+    id: "compare", title: "GA vs Simulated Annealing", tagline: "The race and the verdict",
+    description: "Three buses on real streets, then ten seeds per scenario with the same budget, a statistical test and the conclusion.",
+    chapterIds: ["race", "verdict"],
+  },
+  full: {
+    id: "full", title: "The full story", tagline: "Everything, in order",
+    description: "The problem, the Genetic Algorithm, Simulated Annealing, the race and the verdict.",
+    chapterIds: CHAPTERS.map((c) => c.id),
+  },
+};
+
+export const TRACK_ORDER: TrackId[] = ["ga", "sa", "compare", "full"];
+
+export function isTrackId(x: string): x is TrackId {
+  return Object.prototype.hasOwnProperty.call(TRACKS, x);
+}
+
+export function trackChapters(id: TrackId): ChapterDef[] {
+  return TRACKS[id].chapterIds.map((cid) => {
+    const c = CHAPTERS.find((x) => x.id === cid);
+    if (!c) throw new Error(`unknown chapter ${cid}`);
+    return c;
+  });
+}

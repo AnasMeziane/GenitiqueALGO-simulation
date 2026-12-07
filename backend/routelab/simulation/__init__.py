@@ -1,5 +1,8 @@
 from .events import (
     ALL_EVENT_TYPES,
+    GA_EVENT_TYPES,
+    SA_EVENT_TYPES,
+    AnnealingStarted,
     BestSolutionImproved,
     ChildGenerated,
     CrossoverStarted,
@@ -7,25 +10,31 @@ from .events import (
     EventListener,
     FitnessEvaluated,
     GenerationCompleted,
+    MoveEvaluated,
     MutationApplied,
     OptimizationCompleted,
     ParentsSelected,
     PopulationInitialized,
     SegmentInherited,
     SimulationEvent,
+    TemperatureLevelCompleted,
 )
 from .records import (
+    AnnealingEvent,
+    AnnealingSnapshot,
     ChildTrace,
     CrossoverTrace,
     FillStep,
     GenerationSnapshot,
     MutationRecord,
     ReproductionEvent,
+    TemperatureCalibration,
     TournamentRecord,
 )
 
 __all__ = [
-    "ALL_EVENT_TYPES", "BestSolutionImproved", "ChildGenerated", "ChildTrace", "CrossoverStarted", "CrossoverTrace",
+    "ALL_EVENT_TYPES", "GA_EVENT_TYPES", "SA_EVENT_TYPES", "AnnealingEvent", "AnnealingSnapshot", "AnnealingStarted", "MoveEvaluated",
+    "TemperatureCalibration", "TemperatureLevelCompleted", "BestSolutionImproved", "ChildGenerated", "ChildTrace", "CrossoverStarted", "CrossoverTrace",
     "ElitePreserved", "EventListener", "FillStep", "FitnessEvaluated", "GenerationCompleted", "GenerationSnapshot",
     "MutationApplied", "MutationRecord", "OptimizationCompleted", "ParentsSelected", "PopulationInitialized",
     "ReproductionEvent", "SegmentInherited", "SimulationEngine", "SimulationEvent", "SimulationRun",

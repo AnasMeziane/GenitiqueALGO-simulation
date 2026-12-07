@@ -3,7 +3,7 @@ import { Pause, Play } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ALG_COLOR, ALG_LABEL, ALG_ORDER, km } from "../lib/format";
-import type { BenchmarkReport } from "../lib/types";
+import type { BenchmarkReport, SensitivityStudy } from "../lib/types";
 
 const AXIS = { fontSize: 10, fill: "#8b9ab8" };
 const tooltipStyle = { background: "#0e1629", border: "1px solid #22304f", fontSize: 12, borderRadius: 8 };
@@ -65,7 +65,7 @@ export function QualityDotPlot({ report, instance, height, textScale = 1 }: { re
         {inst?.optimum_m && (
           <g>
             <line x1={x(inst.optimum_m)} x2={x(inst.optimum_m)} y1={4} y2={H - 24} stroke="#c3cde0" strokeDasharray="4 3" strokeWidth={1.5} />
-            <text x={x(inst.optimum_m) + 4} y={12} fill="#c3cde0" fontSize={10}>exact optimum (Held-Karp)</text>
+            <text x={x(inst.optimum_m) + 4} y={12} fill="#c3cde0" fontSize={10}>exact optimum (Held-Karp reference)</text>
           </g>
         )}
         {algs.map((a, k) => {
@@ -90,7 +90,7 @@ export function QualityDotPlot({ report, instance, height, textScale = 1 }: { re
           );
         })}
       </svg>
-      <div className="mt-1 text-[11px] text-ink-400">Each dot is one run (seed); the white tick is the mean; shorter is better. Deterministic algorithms repeat the same result.</div>
+      <div className="mt-1 text-[11px] text-ink-400">Each dot is one run (seed); the white tick is the mean; shorter is better. Both algorithms used the same seeds and evaluation budget.</div>
     </div>
   );
 }
@@ -150,12 +150,11 @@ export function BenchmarkCharts({ report, instance, show = "both", textScale = 1
   );
 }
 
-/** Best-so-far vs objective evaluations: stochastic algorithms at identical budgets; deterministic results as reference lines. */
+/** Best-so-far vs objective evaluations for GA and SA at identical budgets (mean, with min–max band in the tooltip). */
 export function ConvergenceRace({ report, instance, height = 260, animate = true }: { report: BenchmarkReport; instance: string; height?: number; animate?: boolean }) {
   const cps = report.convergence.checkpoints;
   const curves = report.convergence.curves[instance] ?? {};
-  const stochastic = ALG_ORDER.filter((a) => (a === "genetic" || a === "random_search") && curves[a]);
-  const deterministic = ALG_ORDER.filter((a) => (a === "nearest_neighbor" || a === "nearest_neighbor_2opt") && report.aggregates.some((g) => g.instance === instance && g.algorithm === a));
+  const stochastic = ALG_ORDER.filter((a) => curves[a]);
   const [upto, setUpto] = useState(animate ? 1 : cps.length);
   const [playing, setPlaying] = useState(animate);
   useEffect(() => {
@@ -188,18 +187,16 @@ export function ConvergenceRace({ report, instance, height = 260, animate = true
   // rescale while the race animates and the dashed heuristic lines are always in view.
   const yDomain = useMemo(() => {
     const vals: number[] = [];
-    for (const a of stochastic) for (const v of curves[a].mean) if (v != null) vals.push(v / 1000);
-    for (const a of deterministic) {
-      const agg = report.aggregates.find((g) => g.instance === instance && g.algorithm === a);
-      if (agg) vals.push(agg.mean_m / 1000);
-    }
+    // the band starts after the first 1% of the budget: the very first random routes would flatten the chart
+    const from = cps.findIndex((c) => c >= (cps[cps.length - 1] ?? 1) / 100);
+    for (const a of stochastic) for (const v of curves[a].mean.slice(Math.max(0, from))) if (v != null) vals.push(v / 1000);
     if (inst?.optimum_m) vals.push(inst.optimum_m / 1000);
     if (!vals.length) return ["auto", "auto"] as [string, string];
     const lo = Math.min(...vals);
     const hi = Math.max(...vals);
     const pad = (hi - lo) * 0.05 || 1;
     return [Math.floor(lo - pad), Math.ceil(hi + pad)] as [number, number];
-  }, [stochastic, deterministic, curves, report, instance, inst]);
+  }, [stochastic, curves, cps, inst]);
   return (
     <div>
       <div className="mb-1 flex items-center justify-between">
@@ -221,28 +218,18 @@ export function ConvergenceRace({ report, instance, height = 260, animate = true
             {stochastic.map((a) => (
               <Line key={a} dataKey={a} stroke={ALG_COLOR[a]} strokeWidth={2} dot={false} isAnimationActive={false} type="stepAfter" connectNulls />
             ))}
-            {deterministic.map((a, k) => {
-              const agg = report.aggregates.find((g) => g.instance === instance && g.algorithm === a)!;
-              // alternate label sides so close reference lines never print on top of each other
-              return <ReferenceLine key={a} y={agg.mean_m / 1000} stroke={ALG_COLOR[a]} strokeDasharray="5 4" strokeWidth={1.5} label={{ value: `${ALG_LABEL[a]} ${km(agg.mean_m)}`, fill: "#c3cde0", fontSize: 10, position: k % 2 ? "insideBottomLeft" : "insideTopRight" }} />;
-            })}
             {inst?.optimum_m && <ReferenceLine y={inst.optimum_m / 1000} stroke="#c3cde0" strokeDasharray="2 3" label={{ value: "optimum", fill: "#c3cde0", fontSize: 10, position: "insideBottomRight" }} />}
           </LineChart>
         </ResponsiveContainer>
       </div>
-      <div className="text-[11px] text-ink-400">Dashed lines: deterministic heuristics (they construct one route; 2-Opt used {(() => {
-        const r = report.runs.find((x) => x.instance === instance && x.algorithm === "nearest_neighbor_2opt");
-        return r ? `${r.evaluations.toLocaleString("en-US")} O(1) move evaluations` : "—";
-      })()}).</div>
+      <div className="text-[11px] text-ink-400">x: complete route evaluations spent (log scale) — the same currency for both algorithms, SA's calibration samples included. y: best route found so far, averaged over seeds.</div>
     </div>
   );
 }
 
 /** Percentage above the best known solution (exact optimum where Held-Karp could compute it). */
 export function ScalingChart({ report, height = 260 }: { report: BenchmarkReport; height?: number }) {
-  const [hideRandom, setHideRandom] = useState(false);
-  const hasRandom = report.aggregates.some((g) => g.algorithm === "random_search");
-  const algs = ALG_ORDER.filter((a) => report.aggregates.some((g) => g.algorithm === a) && a !== "brute_force" && !(hideRandom && a === "random_search"));
+  const algs = ALG_ORDER.filter((a) => report.aggregates.some((g) => g.algorithm === a));
   const data = report.instances
     .slice()
     .sort((a, b) => a.n_employees - b.n_employees)
@@ -260,12 +247,6 @@ export function ScalingChart({ report, height = 260 }: { report: BenchmarkReport
     <div>
       <div className="mb-1 flex items-center justify-between">
         <div className="label">Mean % above the best known route, by problem size</div>
-        {hasRandom && (
-          <label className="flex items-center gap-1.5 text-[11px] text-ink-300">
-            <input type="checkbox" checked={hideRandom} onChange={(e) => setHideRandom(e.target.checked)} />
-            hide Random Search (rescales the axis to compare the others)
-          </label>
-        )}
       </div>
       <div style={{ height }}>
         <ResponsiveContainer width="100%" height="100%">
@@ -284,8 +265,8 @@ export function ScalingChart({ report, height = 260 }: { report: BenchmarkReport
       </div>
       <div className="mt-1 text-[11px] text-ink-400">
         {exactUpTo > 0
-          ? `Up to ${exactUpTo} employees (dashed line) the reference is the exact optimum from Held-Karp; beyond it, the best route any algorithm found in this report, so gaps there are lower bounds on the true gap.`
-          : "Reference: the best route any algorithm found in this report (no exact optimum was computed), so gaps are lower bounds on the true gap."}
+          ? `Up to ${exactUpTo} employees (dashed line) the reference is the exact optimum (Held-Karp dynamic programme, used only as a measuring stick); beyond it, the best route either algorithm found in this report, so gaps there are lower bounds on the true gap.`
+          : "Reference: the best route either algorithm found in this report (no exact optimum was computed), so gaps are lower bounds on the true gap."}
       </div>
     </div>
   );
@@ -320,6 +301,107 @@ export function ResultsTable({ report }: { report: BenchmarkReport }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+const VERDICT_TEXT: Record<string, string> = {
+  sa_better: "Simulated Annealing significantly better",
+  ga_better: "Genetic Algorithm significantly better",
+  no_significant_difference: "No significant difference",
+};
+
+/** Paired, per-seed comparison: wins, Wilcoxon signed-rank test and Vargha-Delaney A12. */
+export function HeadToHead({ report, instance }: { report: BenchmarkReport; instance?: string }) {
+  const rows = (report.comparison ?? []).filter((c) => !instance || c.instance === instance);
+  if (!rows.length) return <div className="text-sm text-ink-400">No paired GA vs SA results in this report (run both algorithms with the same seeds).</div>;
+  return (
+    <div className="space-y-4">
+      {rows.map((c) => {
+        const ga = report.runs.filter((r) => r.instance === c.instance && r.algorithm === "genetic");
+        const sa = new Map(report.runs.filter((r) => r.instance === c.instance && r.algorithm === "simulated_annealing").map((r) => [r.seed, r]));
+        const pairs = ga.filter((g) => sa.has(g.seed)).map((g) => ({ seed: g.seed, d: sa.get(g.seed)!.best_distance_m - g.best_distance_m }));
+        const maxAbs = Math.max(1, ...pairs.map((p) => Math.abs(p.d)));
+        const verdictColor = c.verdict === "sa_better" ? ALG_COLOR.simulated_annealing : c.verdict === "ga_better" ? ALG_COLOR.genetic : "#c3cde0";
+        return (
+          <div key={c.instance}>
+            <div className="flex items-baseline justify-between">
+              <div className="label">{c.instance} · {c.pairs} paired seeds</div>
+              <div className="text-sm font-semibold" style={{ color: verdictColor }}>{VERDICT_TEXT[c.verdict]}</div>
+            </div>
+            <div className="mt-2 flex h-6 overflow-hidden rounded-md text-[11px] font-semibold tabular" role="img" aria-label={`SA shorter in ${c.sa_wins}, ties ${c.ties}, GA shorter in ${c.ga_wins}`}>
+              {c.sa_wins > 0 && <div className="grid place-items-center text-ink-950" style={{ flex: c.sa_wins, background: ALG_COLOR.simulated_annealing }}>SA {c.sa_wins}</div>}
+              {c.ties > 0 && <div className="grid place-items-center bg-ink-600 text-ink-200" style={{ flex: c.ties }}>= {c.ties}</div>}
+              {c.ga_wins > 0 && <div className="grid place-items-center text-white" style={{ flex: c.ga_wins, background: ALG_COLOR.genetic }}>GA {c.ga_wins}</div>}
+            </div>
+            <div className="mt-3 space-y-1" aria-label="Per-seed difference SA minus GA">
+              {pairs.map((p) => (
+                <div key={p.seed} className="grid grid-cols-[52px_1fr_80px] items-center gap-2 text-[11px] tabular text-ink-300">
+                  <span>seed {p.seed}</span>
+                  <div className="relative h-3">
+                    <div className="absolute inset-y-0 left-1/2 w-px bg-ink-600" />
+                    {Math.abs(p.d) > 0.01 && (
+                      <div className="absolute inset-y-0.5 rounded-sm" style={p.d < 0
+                        ? { right: "50%", width: `${(Math.abs(p.d) / maxAbs) * 50}%`, background: ALG_COLOR.simulated_annealing }
+                        : { left: "50%", width: `${(p.d / maxAbs) * 50}%`, background: ALG_COLOR.genetic }} />
+                    )}
+                  </div>
+                  <span className="text-right">{Math.abs(p.d) <= 0.01 ? "tie" : `${p.d < 0 ? "SA" : "GA"} −${Math.abs(Math.round(p.d)).toLocaleString("en-US")} m`}</span>
+                </div>
+              ))}
+              <div className="flex justify-between text-[10px] text-ink-400"><span>← SA shorter</span><span>GA shorter →</span></div>
+            </div>
+            <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+              <div><dt className="label">Mean SA − GA</dt><dd className="mt-0.5 text-sm font-semibold tabular text-white">{c.mean_difference_m > 0 ? "+" : ""}{Math.round(c.mean_difference_m).toLocaleString("en-US")} m</dd></div>
+              <div><dt className="label">Wilcoxon p</dt><dd className="mt-0.5 text-sm font-semibold tabular text-white" title={c.wilcoxon_method ?? ""}>{c.wilcoxon_p === null ? "—" : c.wilcoxon_p < 0.001 ? "< 0.001" : c.wilcoxon_p.toFixed(3)}</dd></div>
+              <div><dt className="label">A12 (SA shorter)</dt><dd className="mt-0.5 text-sm font-semibold tabular text-white">{c.a12_sa_shorter?.toFixed(2) ?? "—"} <span className="text-[11px] font-normal text-ink-400">{c.a12_magnitude}</span></dd></div>
+            </dl>
+            {c.min_attainable_p >= c.alpha && c.pairs - c.ties > 0 && (
+              <p className="mt-1 text-[11px] text-ink-400">With {c.pairs - c.ties} non-tied pairs the smallest possible p is {c.min_attainable_p.toFixed(3)}: more seeds are needed to show a significant difference.</p>
+            )}
+          </div>
+        );
+      })}
+      <p className="text-[11px] leading-relaxed text-ink-400">
+        Two-sided Wilcoxon signed-rank test on the per-seed differences (α = {rows[0].alpha}; exact without tied magnitudes, otherwise normal approximation). A12 = probability that a random SA run is shorter than a random GA run (0.5 = no difference).
+      </p>
+    </div>
+  );
+}
+
+/** SA neighbourhood x cooling schedule study, with the GA as the reference row. */
+export function SensitivityTable({ study, compact = false }: { study: SensitivityStudy; compact?: boolean }) {
+  const best = Math.min(...study.rows.map((r) => r.mean_m));
+  const worst = Math.max(...study.rows.map((r) => r.mean_m));
+  return (
+    <div>
+      <div className="label mb-2">Does the move matter? SA settings on {study.instance} ({study.n_employees} employees, {study.seeds.length} seeds, {study.evaluation_budget.toLocaleString("en-US")} evaluations)</div>
+      <table className="w-full text-left text-xs tabular">
+        <thead className="text-ink-400">
+          <tr className="border-b border-ink-600/60">
+            {["Algorithm", "Move", "Cooling", "Mean", ...(compact ? [] : ["Std", "Best", "Accept. rate", "T₀"]), ""].map((h, i) => <th key={i} className="px-2 py-1 font-semibold">{h}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {study.rows.map((r, i) => {
+            const w = worst > best ? (r.mean_m - best) / (worst - best) : 0;
+            return (
+              <tr key={i} className={`border-b border-ink-700/60 ${r.algorithm === "genetic" ? "bg-ink-700/20" : ""}`}>
+                <td className="px-2 py-1"><span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: ALG_COLOR[r.algorithm] }} />{r.algorithm === "genetic" ? "GA" : "SA"}</td>
+                <td className="px-2 py-1 text-ink-200">{r.neighborhood}</td>
+                <td className="px-2 py-1 text-ink-300">{r.cooling_schedule ?? "—"}</td>
+                <td className="px-2 py-1 font-semibold text-white">{km(r.mean_m, 2)}</td>
+                {!compact && <td className="px-2 py-1">{r.std_m.toFixed(0)} m</td>}
+                {!compact && <td className="px-2 py-1">{km(r.best_m, 2)}</td>}
+                {!compact && <td className="px-2 py-1">{r.mean_acceptance_rate === undefined ? "—" : `${Math.round(r.mean_acceptance_rate * 100)}%`}</td>}
+                {!compact && <td className="px-2 py-1">{r.mean_initial_temperature === undefined ? "—" : `${Math.round(r.mean_initial_temperature)} m`}</td>}
+                <td className="w-24 px-2 py-1"><div className="h-1.5 rounded-full bg-ink-700"><div className="h-full rounded-full" style={{ width: `${8 + w * 92}%`, background: w < 0.25 ? "#34d399" : w < 0.6 ? "#facc15" : "#f87171" }} /></div></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="mt-1 text-[11px] text-ink-400">Bar: mean route length from best (short, green) to worst (long, red) in this table. Same budget, seeds and starting routes for every row.</p>
     </div>
   );
 }

@@ -1,16 +1,17 @@
+from .acceptance import AcceptanceCriterion, AcceptanceDecision, MetropolisAcceptanceCriterion, metropolis_probability
+from .annealing import AnnealingHistory, AnnealingState, SAConfig, SimulatedAnnealing, random_route
 from .base import BaseOptimizer, CancelToken, ConvergenceTracker, OptimizationHistory, OptimizationResult
-from .baselines import (
-    BruteForce,
-    HeldKarp,
-    NearestNeighbor,
-    NearestNeighborTwoOpt,
-    RandomSearch,
-    held_karp,
-    nearest_neighbor_route,
-    two_opt,
-    two_opt_delta,
-)
+from .cooling import CoolingSchedule, GeometricCoolingSchedule, LinearCoolingSchedule
 from .genetic import GAConfig, GeneticAlgorithm
+from .neighborhood import (
+    InsertionNeighborhood,
+    InversionNeighborhood,
+    MixedNeighborhood,
+    NeighborhoodOperator,
+    SwapNeighborhood,
+    neighborhood_by_name,
+)
+from .objective import RouteObjective
 from .operators import (
     InsertionMutation,
     InversionMutation,
@@ -21,19 +22,19 @@ from .operators import (
 )
 from .population import Chromosome, Population, edge_diversity
 
+# The only two competing optimizers. Both implement BaseOptimizer and return OptimizationResult.
 OPTIMIZERS = {
     "genetic": GeneticAlgorithm,
-    "random_search": RandomSearch,
-    "nearest_neighbor": NearestNeighbor,
-    "nearest_neighbor_2opt": NearestNeighborTwoOpt,
-    "brute_force": BruteForce,
-    "held_karp": HeldKarp,
+    "simulated_annealing": SimulatedAnnealing,
 }
 
 __all__ = [
-    "BaseOptimizer", "BruteForce", "CancelToken", "Chromosome", "ConvergenceTracker", "GAConfig",
-    "GeneticAlgorithm", "HeldKarp", "InsertionMutation", "InversionMutation", "NearestNeighbor",
-    "NearestNeighborTwoOpt", "OPTIMIZERS", "OptimizationHistory", "OptimizationResult", "OrderCrossover",
-    "Population", "RandomSearch", "SwapMutation", "TournamentSelection", "edge_diversity", "held_karp",
-    "mutation_by_name", "nearest_neighbor_route", "two_opt", "two_opt_delta",
+    "AcceptanceCriterion", "AcceptanceDecision", "AnnealingHistory", "AnnealingState", "BaseOptimizer",
+    "CancelToken", "Chromosome", "ConvergenceTracker", "CoolingSchedule", "GAConfig", "GeneticAlgorithm",
+    "GeometricCoolingSchedule", "InsertionMutation", "InsertionNeighborhood", "InversionMutation",
+    "InversionNeighborhood", "LinearCoolingSchedule", "MetropolisAcceptanceCriterion", "MixedNeighborhood",
+    "NeighborhoodOperator", "OPTIMIZERS", "OptimizationHistory", "OptimizationResult", "OrderCrossover",
+    "Population", "RouteObjective", "SAConfig", "SimulatedAnnealing", "SwapMutation", "SwapNeighborhood",
+    "TournamentSelection", "edge_diversity", "metropolis_probability", "mutation_by_name",
+    "neighborhood_by_name", "random_route",
 ]

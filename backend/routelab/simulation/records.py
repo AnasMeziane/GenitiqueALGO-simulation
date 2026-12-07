@@ -116,3 +116,79 @@ class GenerationSnapshot(Record):
     elapsed_s: float
     improved: bool  # did best-so-far strictly improve in this generation?
     population_distances: Optional[tuple[int, ...]] = None  # rounded metres, sorted
+
+
+# ---------------------------------------------------------------------- Simulated Annealing records
+AcceptanceReason = Literal["improved", "equal", "accepted_worse", "rejected"]
+
+
+@dataclass(frozen=True)
+class TemperatureCalibration(Record):
+    """How the initial temperature was chosen (automatic calibration or user value).
+
+    Automatic: sample random neighbour moves from the initial route, average the
+    cost *increases* (metres) and solve exp(-delta / T0) = p_initial for T0.
+    """
+
+    method: Literal["automatic", "manual"]
+    samples: int  # neighbour moves evaluated for calibration (counted in the evaluation budget)
+    positive_samples: int  # how many of them made the route longer
+    representative_delta: Optional[float]  # mean positive cost increase (m)
+    median_positive_delta: Optional[float]
+    target_acceptance: float  # p_initial
+    initial_temperature: float  # same unit as the objective: metres
+    min_temperature: float
+    cooling_schedule: str
+    cooling_parameter: float  # alpha (geometric) or step in metres per level (linear)
+    planned_levels: Optional[int]  # temperature levels that fit in the budget, if fitted
+    fitted_to_budget: bool
+    fallback: bool  # True when no sampled move made the route longer
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class AnnealingEvent(Record):
+    """One proposed neighbour and what the acceptance criterion decided — a real move, never re-enacted."""
+
+    iteration: int  # 1-based count of proposed neighbours (calibration samples excluded)
+    level: int  # temperature level the move happened in
+    temperature: float
+    operator: str  # swap | inversion | insertion
+    positions: tuple[int, int]
+    before: Genes
+    after: Genes
+    current_distance: float
+    candidate_distance: float
+    delta: float  # candidate - current (metres)
+    probability: float  # acceptance probability (1 for non-worsening moves)
+    random_value: Optional[float]  # the uniform draw compared with probability (worsening moves only)
+    decision: AcceptanceReason
+    best_so_far_distance: float  # after this move
+    new_best: bool
+
+
+@dataclass(frozen=True)
+class AnnealingSnapshot(Record):
+    """State at the end of one temperature level (the SA counterpart of a GA generation)."""
+
+    level: int
+    temperature: float  # temperature used during this level
+    iteration: int  # cumulative proposed neighbours at the end of the level
+    evaluations: int  # cumulative objective evaluations (includes calibration)
+    current_genes: Genes
+    current_distance: float
+    best_so_far_genes: Genes
+    best_so_far_distance: float
+    proposed: int  # moves proposed in this level
+    accepted_improving: int
+    accepted_equal: int
+    accepted_worse: int
+    rejected: int
+    acceptance_rate: float  # accepted / proposed in this level
+    uphill_acceptance_rate: Optional[float]  # accepted_worse / worsening proposals
+    mean_uphill_probability: Optional[float]
+    mean_positive_delta: Optional[float]
+    level_min_distance: float  # range of the current route's length during the level
+    level_max_distance: float
+    elapsed_s: float
+    improved: bool  # did best-so-far strictly improve in this level?
