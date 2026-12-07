@@ -5,7 +5,7 @@ RouteLab has two parts: a **Python engine** that does all the optimization, and 
 ```mermaid
 flowchart LR
   subgraph Browser["Browser (React + TypeScript)"]
-    Story["Story mode<br/>10 chapters"]
+    Story["Story mode<br/>13 chapters"]
     Sandbox["Sandbox"]
     Lab["Benchmark Lab"]
     Map["MapLibre map<br/>layers · markers · VehicleAnimator"]
@@ -21,9 +21,9 @@ flowchart LR
   subgraph Engine["Python engine (routelab)"]
     Scen["ScenarioService"]
     Dist["Distance providers<br/>RoadNetwork · Euclidean · OSRM · Cached"]
-    Opt["Optimizers<br/>GA · NN · 2-Opt · Random · Brute force · Held-Karp"]
+    Opt["Optimizers<br/>Genetic Algorithm · Simulated Annealing"]
     Sim["SimulationEngine<br/>typed events · immutable snapshots"]
-    Bench["BenchmarkRunner"]
+    Bench["BenchmarkRunner<br/>paired statistics · Held-Karp reference"]
   end
   Data[("data/<br/>graphs · matrix cache · scenarios · reports · story bundle")]
   OSM[("OpenStreetMap<br/>(one-off, opt-in)")]
@@ -45,9 +45,9 @@ flowchart LR
 ## Principles
 
 1. **Optimization runs only in Python.** The browser never computes a route length, a crossover or a mutation. Even the interactive crossover and mutation labs call `/api/lab/*`. Offline, the Story replays traces recorded by the backend.
-2. **The GA reads a precomputed matrix.** `DistanceMatrix` is built once per scenario by a `DistanceProvider` and wraps a read-only NumPy array. Optimizers never touch the road network or a routing service, so evaluating a chromosome costs a few array lookups.
-3. **Matrices can be asymmetric.** One-way streets make A→B ≠ B→A, and real Marrakech matrices are about 96% asymmetric. Every component respects direction, including the 2-Opt delta (below).
-4. **Three clocks stay separate.** These are the *algorithm* clock (how fast the GA computes), the *history* (immutable snapshots and events), and the *playback* clock (how fast the browser animates). The bus moves at a chosen km/h whatever the GA's speed, and any run can be replayed without recomputing.
+2. **Both algorithms read the same precomputed matrix.** `DistanceMatrix` is built once per scenario by a `DistanceProvider` and wraps a read-only NumPy array. Optimizers never touch the road network or a routing service, so evaluating a chromosome costs a few array lookups.
+3. **Matrices can be asymmetric.** One-way streets make A→B ≠ B→A, and real Marrakech matrices are about 96% asymmetric. Every component respects direction, including SA's move deltas: reversing a stretch reverses every inner leg.
+4. **Three clocks stay separate.** These are the *algorithm* clock (how fast the GA or SA computes), the *history* (immutable snapshots and events), and the *playback* clock (how fast the browser animates). The bus moves at a chosen km/h whatever the algorithm's speed, and any run can be replayed without recomputing.
 5. **Same seed, same run.** One seed drives a single `BufferedRandom` stream. The same seed and matrix give the identical history, which is tested.
 6. **No fabricated results.** Every dot, line, counter and verdict sentence is derived from a recorded run or benchmark report. Missing data is shown as missing.
 
@@ -95,20 +95,32 @@ classDiagram
   DistanceComputation *-- RouteGeometryProvider
   class RouteGeometryProvider { <<abstract>> +leg(i,j) +route(genes) RouteGeometry }
 
-  class BaseOptimizer { <<abstract>> +optimize(matrix, seed, max_evaluations, listener, cancel) OptimizationResult }
+  class BaseOptimizer { <<abstract>> +optimize(matrix, seed, max_evaluations, listener, cancel, initial_solution) OptimizationResult }
   class GeneticAlgorithm { +config: GAConfig }
-  class RandomSearch
-  class NearestNeighbor
-  class NearestNeighborTwoOpt
-  class BruteForce
-  class HeldKarp
+  class SimulatedAnnealing { +config: SAConfig }
   BaseOptimizer <|-- GeneticAlgorithm
-  BaseOptimizer <|-- RandomSearch
-  BaseOptimizer <|-- NearestNeighbor
-  BaseOptimizer <|-- NearestNeighborTwoOpt
-  BaseOptimizer <|-- BruteForce
-  BaseOptimizer <|-- HeldKarp
+  BaseOptimizer <|-- SimulatedAnnealing
   BaseOptimizer ..> DistanceMatrix : reads only
+  class RouteObjective { +__call__(genes) +exact(genes) }
+  GeneticAlgorithm ..> RouteObjective
+  SimulatedAnnealing ..> RouteObjective
+
+  class AnnealingState { current, best, temperature, level, iteration }
+  class NeighborhoodOperator { <<abstract>> +propose(genes, rng) MutationRecord }
+  NeighborhoodOperator <|-- SwapNeighborhood
+  NeighborhoodOperator <|-- InversionNeighborhood
+  NeighborhoodOperator <|-- InsertionNeighborhood
+  NeighborhoodOperator <|-- MixedNeighborhood
+  class CoolingSchedule { <<abstract>> +next(T) +fitted(T0, Tmin, levels) }
+  CoolingSchedule <|-- GeometricCoolingSchedule
+  CoolingSchedule <|-- LinearCoolingSchedule
+  class AcceptanceCriterion { <<abstract>> +decide(delta, T, rng) AcceptanceDecision }
+  AcceptanceCriterion <|-- MetropolisAcceptanceCriterion
+  SimulatedAnnealing *-- AnnealingState
+  SimulatedAnnealing *-- NeighborhoodOperator
+  SimulatedAnnealing *-- CoolingSchedule
+  SimulatedAnnealing *-- AcceptanceCriterion
+  NeighborhoodOperator ..> MutationOperator : reuses
 
   class SelectionOperator { <<abstract>> }
   class TournamentSelection
@@ -137,6 +149,10 @@ classDiagram
   GenerationCompleted *-- GenerationSnapshot
   OptimizationResult o-- GenerationSnapshot
   OptimizationResult o-- ReproductionEvent
+  class AnnealingSnapshot { <<frozen>> level, temperature, current, best, accepted, uphill accepted }
+  class AnnealingEvent { <<frozen>> move, delta, probability, random value, reason }
+  OptimizationResult o-- AnnealingSnapshot
+  OptimizationResult o-- AnnealingEvent
 
   class BenchmarkRunner { +run(config, cancel) report }
   BenchmarkRunner ..> BaseOptimizer
@@ -144,12 +160,12 @@ classDiagram
   ScenarioService ..> CachedDistanceProvider
 ```
 
-The GA emits eleven typed event classes, all subclasses of `SimulationEvent`:
-- `PopulationInitialized`, `FitnessEvaluated`
-- `ParentsSelected`, `CrossoverStarted`, `SegmentInherited`, `ChildGenerated`, `MutationApplied`
-- `ElitePreserved`, `GenerationCompleted`, `BestSolutionImproved`, `OptimizationCompleted`
+All events are subclasses of `SimulationEvent` (`GA_EVENT_TYPES`, `SA_EVENT_TYPES`):
+- GA: `PopulationInitialized`, `FitnessEvaluated`, `ParentsSelected`, `CrossoverStarted`, `SegmentInherited`, `ChildGenerated`, `MutationApplied`, `ElitePreserved`, `GenerationCompleted`
+- SA: `AnnealingStarted` (with the temperature calibration), `MoveEvaluated` (a recorded move and its decision), `TemperatureLevelCompleted` (one `AnnealingSnapshot` per level)
+- both: `BestSolutionImproved`, `OptimizationCompleted`
 
-Records (`GenerationSnapshot`, `ReproductionEvent`, `CrossoverTrace`, `FillStep`, `MutationRecord`, `TournamentRecord`) are frozen dataclasses built from tuples, so they cannot change after the fact.
+Records (`GenerationSnapshot`, `ReproductionEvent`, `CrossoverTrace`, `FillStep`, `MutationRecord`, `TournamentRecord`, `TemperatureCalibration`, `AnnealingSnapshot`, `AnnealingEvent`) are frozen dataclasses built from tuples, so they cannot change after the fact. SA records only a sample of its moves (the first ones, then a few per level), but every level's counters are exact.
 
 ## Sequence: a live Sandbox run
 
@@ -162,7 +178,7 @@ sequenceDiagram
   participant DP as Cached → RoadNetwork provider
   participant JM as JobManager (thread)
   participant SE as SimulationEngine
-  participant GA as GeneticAlgorithm
+  participant GA as GeneticAlgorithm / SimulatedAnnealing
 
   UI->>API: POST /api/scenarios (station, company, employees)
   API->>SS: validate + store (fictional names kept as given)
@@ -176,13 +192,13 @@ sequenceDiagram
     DP-->>SS: asymmetric DistanceMatrix (+ unreachable check), saved to cache
   end
   API-->>UI: matrix summary (size, asymmetry, snap distances, timings)
-  UI->>API: POST /api/optimization/run {seed, GA config}
+  UI->>API: POST /api/optimization/run {algorithm, seed, GA or SA config}
   API->>JM: submit(work) → 202 job id
   UI->>API: WS /api/optimization/{job}/stream
   JM->>SE: run(matrix, seed, cancel)
   SE->>GA: optimize(listener)
-  loop every generation
-    GA-->>SE: events (selection, crossover traces, mutation, elitism, GenerationCompleted)
+  loop every generation (GA) or temperature level (SA)
+    GA-->>SE: events (GA: selection, crossover, mutation, GenerationCompleted · SA: MoveEvaluated, TemperatureLevelCompleted)
     SE-->>JM: snapshot / BestSolutionImproved → job.stream.append
     API-->>UI: stream items read by cursor (non-blocking)
     UI->>API: POST /api/routes/geometry (on improvement only)
@@ -192,15 +208,16 @@ sequenceDiagram
   UI->>API: GET history, GET route (any generation), export json|csv
 ```
 
-Cancellation sets the job's `CancelToken`, and the GA checks it between generations. If the WebSocket cannot connect, for example behind a proxy without upgrade support, the client falls back to polling `GET /api/optimization/{id}` and loads the full history at the end.
+Cancellation sets the job's `CancelToken`; the GA checks it between generations, SA between moves. If the WebSocket cannot connect, for example behind a proxy without upgrade support, the client falls back to polling `GET /api/optimization/{id}` and loads the full history at the end.
 
 ## Key algorithms
 
 - **Order crossover (OX1).** The child copies `parent[cut_start..cut_end]`, then reads the other parent circularly from `cut_end+1`, skipping genes it already has. `OrderCrossover.crossover` returns a full `CrossoverTrace`: inherited positions, then every `FillStep` (donor position, gene, place or skip, child position). Recording the trace costs time, so the GA uses a fast path without traces for most children. Only `record_reproductions_per_generation` reproductions per generation are traced in full.
 - **Mutations.** *Swap* exchanges two positions. *Inversion* reverses a stretch, which matters on an asymmetric matrix because every reversed leg changes cost. *Insertion* moves one gene elsewhere.
-- **Asymmetric 2-Opt.** Reversing `genes[i..j]` reverses the direction of every inner leg. The O(1) delta uses prefix sums of forward and backward leg costs along the current tour, so it stays exact when `d(a,b) ≠ d(b,a)`.
-- **Exact references.** Held-Karp dynamic programming over subsets gives the optimum up to 13 employees. Brute force enumerates up to 9 and is used in the benchmarks to show factorial cost.
-- **Benchmarks.** Stochastic methods (GA, Random Search) get the same evaluation budget and the same seeds. Deterministic heuristics are run, and their evaluation counts are reported. Runtime is measured separately from road-network preprocessing. Gaps are reported against the exact optimum when Held-Karp could compute it, and otherwise against the best route found, which is labelled as a lower bound.
+- **Simulated Annealing.** One current route and a separate best-so-far (always the returned route). Each step proposes a neighbour (swap, inversion, insertion or a uniform mix, reusing the GA's mutation operators), computes Δ = D(neighbour) − D(current) on the asymmetric matrix, and applies the Metropolis rule: accept if Δ ≤ 0, otherwise with probability e^(−Δ/T); at T = 0 only non-worsening moves pass. Every decision is recorded with its reason (improved, equal, accepted worse, rejected).
+- **Temperature.** T is in metres, like Δ. By default T₀ is calibrated from random neighbour moves of the start route: T₀ = −Δ̄ / ln p₀ with p₀ = 0.8, where Δ̄ is the mean positive Δ; if no sample worsens the route, T₀ falls back to 1% of its length. Calibration samples count against the evaluation budget. T_min = T₀ × 10⁻³ by default, and the geometric rate α = (T_min/T₀)^(1/(L−1)) is fitted so the L levels of the budget reach T_min. Linear cooling is the alternative. Runs stop on budget, max iterations, T_min, stagnation or cancellation.
+- **Exact reference.** Held-Karp dynamic programming over subsets gives the optimum up to 13 employees. It is not a competitor: it is used only to compute optimality gaps.
+- **Benchmarks.** GA and SA get the same evaluation budget, the same seeds and, per seed, the same starting route (SA's start and one member of the GA's initial population). Runtime is measured separately from road-network preprocessing. Results are paired by seed: wins/ties, a two-sided Wilcoxon signed-rank test (exact without tied magnitudes and n ≤ 25) and the Vargha–Delaney A12 effect size, all implemented without SciPy. A difference is called significant only when p < 0.05.
 
 ## Frontend structure
 
@@ -216,16 +233,17 @@ Cancellation sets the job's `CancelToken`, and the GA checks it between generati
   - HTML markers, whose visual effects live on an inner element so they never fight MapLibre's positioning transform.
   - `VehicleAnimator`: a rotating bus that follows the road polyline, with a trail and throttled progress events.
 - `story/`: a shared `StoryCtx` (map, markers, bundle, leg library) plus chapter components driven by *beats*, which are timed captions and states. Every caption number comes from the bundle.
-- `sandbox/`, `lab/`: the other two modes, loaded lazily. Charts follow one fixed colour per algorithm (GA blue, NN orange, NN + 2-Opt green, Random amber, Brute force pink), use a single axis, and use dot plots for per-seed results.
+- `sandbox/`, `lab/`: the other two modes, loaded lazily. Charts use one fixed colour per algorithm (GA blue, SA amber), a temperature scale (hot red/orange → yellow → cyan/blue) and decision colours (accepted green, rejected muted red), always together with a label or symbol. They use a single axis and dot plots for per-seed results.
 
 ## Story bundle
 
-`scripts/build_demo.py` writes `story_bundle.json` (about 1 MB):
+`scripts/build_demo.py` writes `story_bundle.json` (about 1.4 MB):
 - the scenario, snapped points and matrix
 - per-leg encoded polylines
 - the random route
 - the recorded GA run (snapshots, selected reproductions with crossover traces, best route per improvement)
-- mutation demos, baselines, race routes
-- the benchmark and scaling reports
+- the recorded SA run (calibration, one snapshot per temperature level, sampled moves, a current/best trace, neighbour demos)
+- mutation demos, race routes
+- the benchmark, scaling and SA sensitivity reports
 
 The Story fetches it from `/api/demo/bundle` and falls back to the copy under `frontend/public/demo/`, so the presentation works without the backend.

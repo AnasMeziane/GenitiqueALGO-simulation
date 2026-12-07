@@ -5,10 +5,11 @@ import pytest
 
 from routelab.distance import DistanceMatrix, EuclideanDistanceProvider
 from routelab.domain import GeographicLocation
-from routelab.optimization import CancelToken, GAConfig, GeneticAlgorithm, held_karp
+from routelab.benchmark import exact_optimum
+from routelab.optimization import CancelToken, GAConfig, GeneticAlgorithm
 from routelab.scenarios import ScenarioGenerator
 from routelab.simulation import (
-    ALL_EVENT_TYPES,
+    GA_EVENT_TYPES,
     BestSolutionImproved,
     GenerationCompleted,
     OptimizationCompleted,
@@ -53,7 +54,7 @@ def test_best_so_far_is_monotone_and_elitism_keeps_best(asym_matrix):
 
 def test_finds_exact_optimum_on_small_asymmetric_instance():
     m = ScenarioGenerator(11).synthetic_matrix(8, asymmetry=0.5)
-    _, opt = held_karp(m)
+    _, opt = exact_optimum(m)
     r = GeneticAlgorithm(GAConfig(population_size=60, generations=150)).optimize(m, seed=0)
     assert r.best_distance == pytest.approx(opt)
 
@@ -107,7 +108,7 @@ def test_event_stream_types_and_order(asym_matrix):
     assert isinstance(received[0], PopulationInitialized)
     assert isinstance(received[-1], OptimizationCompleted)
     types = {e.type for e in received}
-    assert types == {t.type for t in ALL_EVENT_TYPES}
+    assert types == {t.type for t in GA_EVENT_TYPES}
     gens = [e.generation for e in received if isinstance(e, GenerationCompleted)]
     assert gens == list(range(9))
     assert run.event_counts["ParentsSelected"] == 16  # 2 recorded per generation x 8
@@ -178,3 +179,11 @@ def test_single_employee_problem():
     m = DistanceMatrix(np.array([[0, 5, 9], [5, 0, 3], [9, 3, 0]], dtype=float))
     r = GeneticAlgorithm(GAConfig(population_size=4, generations=3)).optimize(m, seed=0)
     assert r.best_genes == (1,) and r.best_distance == 8
+
+
+def test_shared_initial_solution_joins_population(asym_matrix):
+    start = tuple(range(10, 0, -1))
+    r = GeneticAlgorithm(SMALL).optimize(asym_matrix, seed=0, initial_solution=start)
+    assert r.history.snapshots[0].best_so_far_distance <= asym_matrix.route_length(start) + 1e-9
+    with pytest.raises(ValueError):
+        GeneticAlgorithm(SMALL).optimize(asym_matrix, seed=0, initial_solution=(1, 1, 2))

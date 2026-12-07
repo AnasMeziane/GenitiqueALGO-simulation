@@ -156,7 +156,7 @@ export function ChapterEight({ ctx, beat, playing, speed }: ChapterProps) {
             <>
               {" "}The last improvement happened in generation {summary.lastImprovement}; the {summary.stagnantFor} generations after it found nothing better. Diversity dropped from{" "}
               {summary.diversityStart.toFixed(2)} to {summary.diversityEnd.toFixed(2)}: the population has <b className="text-white">converged</b>. That may be the optimum — or a{" "}
-              <b className="text-white">local optimum</b>. With {bundle.scenario.employees.length} employees we cannot check exhaustively; Chapter 10 compares against other methods.
+              <b className="text-white">local optimum</b>. With {bundle.scenario.employees.length} employees we cannot check exhaustively; the GA vs Simulated Annealing comparison tests it over many seeds.
             </>
           ) : (
             <> It was still improving when the generation limit stopped it.</>

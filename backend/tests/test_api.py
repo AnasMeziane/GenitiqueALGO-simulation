@@ -132,13 +132,82 @@ def test_mutation_lab(client):
 def test_benchmark_job(client):
     job = client.post("/api/benchmarks/run", json={"instances": [{"synthetic_size": 6}], "seeds": [0, 1],
                                                   "evaluation_budget": 500,
-                                                  "algorithms": ["nearest_neighbor", "genetic", "brute_force"]}).json()
+                                                  "sa": {"neighborhood": "inversion"}}).json()
     done = wait(client, f"/api/benchmarks/{job['id']}")
     assert done["status"] == "completed"
-    assert {a["algorithm"] for a in done["report"]["aggregates"]} == {"nearest_neighbor", "genetic", "brute_force"}
+    rep = done["report"]
+    assert {a["algorithm"] for a in rep["aggregates"]} == {"genetic", "simulated_annealing"}
+    assert all(r["evaluations"] == 500 for r in rep["runs"])
+    assert rep["comparison"][0]["pairs"] == 2
     saved = client.get("/api/benchmarks").json()["saved"]
     if saved:
         assert client.get(f"/api/benchmarks/{saved[0]['id']}").json()["report"]["runs"]
+
+
+def test_removed_algorithms_are_rejected(client):
+    for alg in ("random_search", "nearest_neighbor", "nearest_neighbor_2opt", "brute_force", "held_karp"):
+        r = client.post("/api/optimization/run", json={"scenario_id": "marrakech-small", "algorithm": alg})
+        assert r.status_code == 422, alg
+    r = client.post("/api/benchmarks/run", json={"instances": [{"synthetic_size": 6}], "algorithms": ["brute_force"]})
+    assert r.status_code == 422
+
+
+def test_simulated_annealing_run_history_and_stream(client):
+    job = client.post("/api/optimization/run", json={
+        "scenario_id": "marrakech-small", "algorithm": "simulated_annealing", "seed": 3,
+        "sa": {"max_iterations": 2000, "iterations_per_temperature": 100, "neighborhood": "inversion"}}).json()
+    levels = []
+    with client.websocket_connect(f"/api/optimization/{job['id']}/stream") as ws:
+        while True:
+            m = ws.receive_json()
+            if m["type"] == "level":
+                levels.append(m["snapshot"]["level"])
+            if m["type"] == "status":
+                break
+    assert levels == list(range(20))
+    done = wait(client, f"/api/optimization/{job['id']}")
+    assert done["status"] == "completed" and done["result"]["algorithm"] == "simulated_annealing"
+    best = done["result"]
+    hist = client.get(f"/api/optimization/{job['id']}/history").json()
+    assert hist["kind"] == "annealing" and hist["levels"] == 20
+    assert hist["calibration"]["method"] == "automatic" and hist["calibration"]["initial_temperature"] > 0
+    assert hist["snapshots"][-1]["best_so_far_genes"] == best["best_genes"]
+    temps = [s["temperature"] for s in hist["snapshots"]]
+    assert all(b < a for a, b in zip(temps, temps[1:]))
+    moves = client.get(f"/api/optimization/{job['id']}/moves").json()["moves"]
+    assert moves and {"decision", "delta", "probability"} <= set(moves[0])
+    cur = client.get(f"/api/optimization/{job['id']}/route", params={"generation": 3, "which": "current"}).json()
+    assert cur["genes"] == hist["snapshots"][3]["current_genes"]
+    route = client.get(f"/api/optimization/{job['id']}/route").json()
+    assert route["distance_m"] == pytest.approx(best["best_distance_m"], abs=0.01)
+
+
+def test_simulated_annealing_explicit_start_and_validation(client):
+    start = [8, 7, 6, 5, 4, 3, 2, 1]
+    job = client.post("/api/optimization/run", json={
+        "scenario_id": "marrakech-small", "algorithm": "simulated_annealing", "seed": 1, "initial_genes": start,
+        "sa": {"max_iterations": 300}}).json()
+    done = wait(client, f"/api/optimization/{job['id']}")
+    hist = client.get(f"/api/optimization/{job['id']}/history").json()
+    assert done["status"] == "completed" and hist["initial_genes"] == start
+    bad = client.post("/api/optimization/run", json={"scenario_id": "marrakech-small", "algorithm": "simulated_annealing",
+                                                     "sa": {"cooling_rate": 1.5}})
+    assert bad.status_code == 422
+    bad = client.post("/api/optimization/run", json={"scenario_id": "marrakech-small", "algorithm": "simulated_annealing",
+                                                     "sa": {"initial_temperature": 10, "min_temperature": 50}})
+    assert bad.status_code == 422
+
+
+def test_annealing_move_lab(client):
+    r = client.post("/api/lab/annealing/move", json={"scenario_id": "marrakech-small", "genes": [1, 2, 3, 4, 5, 6, 7, 8],
+                                                    "operator": "swap", "positions": [1, 5], "temperature": 500}).json()
+    assert r["move"]["after"] == [1, 6, 3, 4, 5, 2, 7, 8]
+    assert r["delta_m"] == pytest.approx(r["distance_after_m"] - r["distance_before_m"], abs=0.02)
+    if r["delta_m"] > 0:
+        import math
+        assert r["acceptance_probability"] == pytest.approx(math.exp(-r["delta_m"] / 500), rel=1e-3)
+    else:
+        assert r["acceptance_probability"] == 1.0
 
 
 def test_off_road_location_rejected(client):
@@ -170,6 +239,8 @@ def test_demo_bundle_served(client):
     if r.status_code == 404:
         pytest.skip("bundle not built")
     b = r.json()
-    assert b["format"] == "routelab.story-bundle/1"
-    # the race uses the GA's actual best chromosome
+    assert b["format"] == "routelab.story-bundle/2"
+    assert "baselines" not in b and b["benchmark"]["format"] == "routelab.benchmark/2"
+    # the race uses each algorithm's actual best route
     assert b["race"]["ga"]["genes"] == b["ga"]["summary"]["best_genes"]
+    assert b["race"]["sa"]["genes"] == b["sa"]["summary"]["best_genes"]

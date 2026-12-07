@@ -4,11 +4,12 @@
     python scripts/build_demo.py --quick    # fewer benchmark seeds (for CI)
 
 Everything is derived from the bundled OSM road graph and fixed seeds, so
-re-running produces the same scenario, matrix and GA history (runtimes differ).
-Outputs:
+re-running produces the same scenario, matrix, GA history and SA history
+(runtimes differ). Outputs:
     data/scenarios/*.scenario.json          preset scenarios (fictional employees)
     data/matrix_cache/matrix_*.json         prepared road matrices + leg geometries
-    data/benchmarks/*.json                  benchmark reports
+    data/benchmarks/*.json                  GA vs Simulated Annealing benchmark reports
+    data/studies/sa_sensitivity.json        SA neighbourhood x cooling-schedule study
     data/demo/story_bundle.json             everything Story Mode needs, offline
     ../frontend/public/demo/story_bundle.json (copy)
     ../docs/benchmarks.md                   tables generated from the reports
@@ -31,12 +32,12 @@ from routelab.benchmark import BenchmarkConfig, BenchmarkInstance, BenchmarkRunn
 from routelab.config import get_settings  # noqa: E402
 from routelab.distance import polyline  # noqa: E402
 from routelab.domain import GeographicLocation  # noqa: E402
+from routelab.benchmark import exact_optimum  # noqa: E402
 from routelab.optimization import (  # noqa: E402
     GAConfig,
     GeneticAlgorithm,
-    NearestNeighbor,
-    NearestNeighborTwoOpt,
-    held_karp,
+    SAConfig,
+    SimulatedAnnealing,
     mutation_by_name,
 )
 from routelab.scenarios import ScenarioGenerator, ScenarioService, save_scenario  # noqa: E402
@@ -48,6 +49,16 @@ DEMO_GA = GAConfig(population_size=100, generations=250, tournament_size=3, cros
                    record_reproductions_per_generation=1)
 DEMO_GA_SEED = 42
 RANDOM_ROUTE_SEED = 7
+# The recorded SA run starts from Chapter 2's random route and gets exactly the GA run's evaluation budget.
+# It anneals with inversion moves, the same move the GA uses as its mutation; swap stays the default
+# teaching example (SAConfig's default) and is shown, scored on the road matrix, in the story.
+DEMO_SA = SAConfig(neighborhood="inversion", cooling_schedule="geometric", initial_acceptance=0.8,
+                   calibration_samples=100, iterations_per_temperature=100, max_iterations=None,
+                   record_initial_moves=40, record_moves_per_level=2, trace_points=1500)
+DEMO_SA_SEED = 42
+BENCH_SA = {"neighborhood": "inversion", "cooling_schedule": "geometric", "initial_acceptance": 0.8,
+            "iterations_per_temperature": 100}
+BENCH_BUDGET = 25_000
 
 PRESETS = [
     # id, name, n, seed, description
@@ -89,7 +100,7 @@ def geometry_dict(prepared, genes) -> dict:
     return g
 
 
-def build_bundle(service: ScenarioService, demo_report: dict, scaling_report: dict) -> dict:
+def build_bundle(service: ScenarioService, demo_report: dict, scaling_report: dict, sensitivity: dict) -> dict:
     prepared = service.prepare("marrakech-demo", "road")
     m = prepared.matrix
     n = m.n_employees
@@ -126,6 +137,23 @@ def build_bundle(service: ScenarioService, demo_report: dict, scaling_report: di
         mutation_demos.append({**rec.to_dict(), "distance_before_m": round(m.route_length(rec.before), 2),
                                "distance_after_m": round(m.route_length(rec.after), 2)})
 
+    # --- Simulated Annealing: a real run from the same random route, same evaluation budget as the GA
+    sa_run = SimulationEngine(SimulatedAnnealing(DEMO_SA)).run(m, seed=DEMO_SA_SEED, max_evaluations=res.evaluations,
+                                                              initial_solution=random_genes)
+    sa_res = sa_run.result
+    sa_hist = sa_res.history
+    log(f"SA demo run: best {sa_res.best_distance:.1f} m in {sa_res.runtime_s:.2f}s, {sa_res.evaluations} evaluations, "
+        f"{sa_res.extra['temperature_levels']} levels, T0 {sa_hist.calibration.initial_temperature:.1f} m, "
+        f"stop {sa_res.extra['stop_reason']}")
+    # neighbour moves on SA's starting route, scored on the road matrix (Chapter: one route, many neighbours)
+    nrng = np.random.default_rng(5)
+    ni, nj = sorted(int(x) for x in nrng.choice(n, size=2, replace=False))
+    neighbor_demos = []
+    for op in ("swap", "inversion", "insertion"):
+        rec = mutation_by_name(op).mutate(random_genes, nrng, positions=(ni, nj))
+        neighbor_demos.append({**rec.to_dict(), "distance_before_m": round(m.route_length(rec.before), 2),
+                               "distance_after_m": round(m.route_length(rec.after), 2)})
+
     # geometry of every distinct best-so-far chromosome (chapter 8 replay)
     best_geoms = {}
     for s in improvements:
@@ -133,12 +161,9 @@ def build_bundle(service: ScenarioService, demo_report: dict, scaling_report: di
         if key not in best_geoms:
             best_geoms[key] = geometry_dict(prepared, s.best_so_far_genes)
 
-    nn = NearestNeighbor().optimize(m)
-    nn2 = NearestNeighborTwoOpt().optimize(m)
-
     legs = {f"{a},{b}": polyline.encode(geom.leg(a, b)) for a in range(n + 2) for b in range(n + 2) if a != b}
     bundle = {
-        "format": "routelab.story-bundle/1",
+        "format": "routelab.story-bundle/2",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "attribution": "Road data © OpenStreetMap contributors, available under the ODbL.",
         "city": {"id": "marrakech", "name": city["name"], "center": city["center"], "zoom": city["zoom"],
@@ -164,17 +189,27 @@ def build_bundle(service: ScenarioService, demo_report: dict, scaling_report: di
         },
         "demo_reproduction": demo_rep.to_dict(),
         "mutation_demos": mutation_demos,
-        "baselines": {
-            "nearest_neighbor": geometry_dict(prepared, nn.best_genes),
-            "nearest_neighbor_2opt": geometry_dict(prepared, nn2.best_genes),
+        "sa": {
+            "config": sa_res.config, "seed": DEMO_SA_SEED, "summary": sa_res.summary(),
+            "event_counts": sa_run.event_counts,
+            "initial": {"genes": list(sa_hist.initial_genes), "distance_m": round(sa_hist.initial_distance, 2),
+                        "source": "the random route of Chapter 2"},
+            "calibration": sa_hist.calibration.to_dict(),
+            "snapshots": [s.to_dict() for s in sa_hist.snapshots],
+            "moves": [mv.to_dict() for mv in sa_hist.moves],
+            "trace": [[i, round(c, 1), round(b, 1), round(t, 3)] for i, c, b, t in sa_hist.trace],
+            "stop_reason": sa_hist.stop_reason,
+            "neighbor_demos": neighbor_demos,
         },
         "race": {
             "speed_kmh": prepared.scenario.bus.average_speed_kmh,
             "random": geometry_dict(prepared, random_genes),
             "ga": geometry_dict(prepared, res.best_genes),
+            "sa": geometry_dict(prepared, sa_res.best_genes),
         },
         "benchmark": demo_report,
         "scaling": scaling_report,
+        "sa_sensitivity": sensitivity,
     }
     return bundle
 
@@ -217,10 +252,12 @@ def main() -> None:
             f"{dt:.2f}s ({'cache' if len(cache_files) == len(list(settings.matrix_cache_dir.glob('matrix_*.json'))) else 'computed'})")
 
     seeds = list(range(5 if args.quick else 10))
+    studies_dir = settings.data_dir / "studies"
     if args.bundle_only:
         demo_report = json.loads((settings.benchmarks_dir / "marrakech_scenarios.json").read_text(encoding="utf-8"))
         scaling_report = json.loads((settings.benchmarks_dir / "scaling_synthetic.json").read_text(encoding="utf-8"))
-        write_bundle(service, settings, demo_report, scaling_report)
+        sensitivity = json.loads((studies_dir / "sa_sensitivity.json").read_text(encoding="utf-8"))
+        write_bundle(service, settings, demo_report, scaling_report, sensitivity)
         return
     ga_cfg = {k: v for k, v in DEMO_GA.__dict__.items() if k in (
         "population_size", "tournament_size", "crossover_rate", "mutation_rate", "mutation_operator", "elite_count")}
@@ -231,8 +268,8 @@ def main() -> None:
         p = service.prepare(sid, "road")
         road_instances.append(BenchmarkInstance(sid, p.matrix, "scenario", p.computation.computed_seconds,
                                                 p.scenario.description))
-    demo_cfg = BenchmarkConfig(seeds=seeds, evaluation_budget=25_000, ga=ga_cfg)
-    log("benchmark: road scenarios ...")
+    demo_cfg = BenchmarkConfig(seeds=seeds, evaluation_budget=BENCH_BUDGET, ga=ga_cfg, sa=BENCH_SA)
+    log("benchmark: road scenarios (GA vs SA) ...")
     demo_report = BenchmarkRunner(demo_cfg).run(road_instances, progress=lambda f, m: None)
     demo_report["title"] = "Marrakech road-network scenarios"
 
@@ -244,24 +281,62 @@ def main() -> None:
                                                    f"{n} random points, 8 km square, 25% asymmetric noise"))
     log("benchmark: scaling ...")
     scaling_report = BenchmarkRunner(BenchmarkConfig(seeds=seeds[:5] if not args.quick else seeds[:3],
-                                                     evaluation_budget=25_000, ga=ga_cfg)).run(scaling_instances)
+                                                     evaluation_budget=BENCH_BUDGET, ga=ga_cfg, sa=BENCH_SA)
+                                     ).run(scaling_instances)
     scaling_report["title"] = "Scaling on synthetic asymmetric instances"
 
     settings.benchmarks_dir.mkdir(parents=True, exist_ok=True)
     (settings.benchmarks_dir / "marrakech_scenarios.json").write_text(json.dumps(demo_report), encoding="utf-8")
     (settings.benchmarks_dir / "scaling_synthetic.json").write_text(json.dumps(scaling_report), encoding="utf-8")
 
+    # study: how much do SA's neighbourhood and cooling schedule matter? (same budget, same seeds)
+    log("study: SA neighbourhood x cooling schedule ...")
+    sensitivity = sa_sensitivity(service, seeds, ga_cfg)
+    studies_dir.mkdir(parents=True, exist_ok=True)
+    (studies_dir / "sa_sensitivity.json").write_text(json.dumps(sensitivity), encoding="utf-8")
+
     # exact check on the small scenario
     small = service.prepare("marrakech-small", "road").matrix
-    hk_genes, hk_val = held_karp(small)
+    _, hk_val = exact_optimum(small)
     log(f"marrakech-small exact optimum {hk_val:.1f} m")
 
-    write_bundle(service, settings, demo_report, scaling_report)
-    write_docs(demo_report, scaling_report, demo_cfg, seeds, ga_cfg)
+    write_bundle(service, settings, demo_report, scaling_report, sensitivity)
+    write_docs(demo_report, scaling_report, sensitivity, demo_cfg, seeds, ga_cfg)
 
 
-def write_bundle(service, settings, demo_report, scaling_report) -> None:
-    bundle = build_bundle(service, demo_report, scaling_report)
+def sa_sensitivity(service: ScenarioService, seeds: list[int], ga_cfg: dict) -> dict:
+    """Every SA neighbourhood x cooling schedule on the Story scenario, with the GA as the reference row."""
+    p = service.prepare("marrakech-demo", "road")
+    inst = [BenchmarkInstance("marrakech-demo", p.matrix, "scenario", p.computation.computed_seconds)]
+    rows = []
+    ga_rep = BenchmarkRunner(BenchmarkConfig(algorithms=["genetic"], seeds=seeds, evaluation_budget=BENCH_BUDGET,
+                                             ga=ga_cfg)).run(inst)
+    g = ga_rep["aggregates"][0]
+    rows.append({"algorithm": "genetic", "neighborhood": f"mutation: {ga_cfg['mutation_operator']}",
+                 "cooling_schedule": None, "mean_m": g["mean_m"], "std_m": g["std_m"], "best_m": g["best_m"],
+                 "worst_m": g["worst_m"], "mean_runtime_s": g["mean_runtime_s"]})
+    for nb in ("swap", "inversion", "insertion", "mixed"):
+        for cs in ("geometric", "linear"):
+            rep = BenchmarkRunner(BenchmarkConfig(algorithms=["simulated_annealing"], seeds=seeds,
+                                                  evaluation_budget=BENCH_BUDGET,
+                                                  sa={**BENCH_SA, "neighborhood": nb, "cooling_schedule": cs})).run(inst)
+            a = rep["aggregates"][0]
+            runs = rep["runs"]
+            rows.append({"algorithm": "simulated_annealing", "neighborhood": nb, "cooling_schedule": cs,
+                         "mean_m": a["mean_m"], "std_m": a["std_m"], "best_m": a["best_m"], "worst_m": a["worst_m"],
+                         "mean_runtime_s": a["mean_runtime_s"],
+                         "mean_acceptance_rate": round(float(np.mean([r["extra"]["acceptance_rate"] for r in runs])), 4),
+                         "mean_initial_temperature": round(float(np.mean([r["extra"]["initial_temperature"]
+                                                                          for r in runs])), 2)})
+            log(f"  SA {nb:9s} {cs:9s} mean {a['mean_m']:.0f} m")
+    return {"format": "routelab.sa-sensitivity/1", "instance": "marrakech-demo", "n_employees": p.matrix.n_employees,
+            "seeds": seeds, "evaluation_budget": BENCH_BUDGET, "shared_initial_route": True,
+            "fixed": {k: v for k, v in BENCH_SA.items() if k not in ("neighborhood", "cooling_schedule")},
+            "rows": rows, "environment": ga_rep["environment"]}
+
+
+def write_bundle(service, settings, demo_report, scaling_report, sensitivity) -> None:
+    bundle = build_bundle(service, demo_report, scaling_report, sensitivity)
     out = settings.data_dir / "demo" / "story_bundle.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(bundle, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
@@ -271,19 +346,28 @@ def write_bundle(service, settings, demo_report, scaling_report) -> None:
     shutil.copy(out, fe / "story_bundle.json")
 
 
-def write_docs(demo_report, scaling_report, demo_cfg, seeds, ga_cfg) -> None:
+def write_docs(demo_report, scaling_report, sensitivity, demo_cfg, seeds, ga_cfg) -> None:
     docs = ROOT.parent / "docs" / "benchmarks.md"
     env = demo_report["environment"]
+    sens = ["| Algorithm | Neighbourhood | Cooling | Mean (km) | Std (m) | Best (km) | Mean time (ms) |",
+            "|---|---|---|---:|---:|---:|---:|"]
+    for r in sensitivity["rows"]:
+        sens.append(f"| {'GA' if r['algorithm'] == 'genetic' else 'SA'} | {r['neighborhood']} | "
+                    f"{r['cooling_schedule'] or '—'} | {r['mean_m'] / 1000:.3f} | {r['std_m']:.0f} | "
+                    f"{r['best_m'] / 1000:.3f} | {r['mean_runtime_s'] * 1000:.0f} |")
     docs.write_text(
-        "# Benchmark results\n\n"
+        "# Benchmark results — Genetic Algorithm vs Simulated Annealing\n\n"
         "_Generated by `backend/scripts/build_demo.py` — do not edit by hand._\n\n"
         f"Environment: Python {env['python']}, NumPy {env['numpy']}, {env['platform']}, {env['processor']} "
         f"({env['timestamp_utc']}).\n\n"
-        f"Evaluation budget for stochastic algorithms: {demo_cfg.evaluation_budget:,} route evaluations; "
-        f"seeds {seeds[0]}–{seeds[-1]}. GA: {ga_cfg}.\n\n"
-        "Deterministic algorithms are run 3 times (identical quality) to average runtime.\n\n"
+        f"Both algorithms get the same budget of {demo_cfg.evaluation_budget:,} complete route evaluations "
+        f"(SA's temperature-calibration samples included), the same seeds {seeds[0]}–{seeds[-1]} and, per seed, "
+        f"the same random starting route. GA: {ga_cfg}. SA: {BENCH_SA}, automatic initial temperature, "
+        "geometric cooling fitted so the last temperature level runs at T0/1000.\n\n"
         "## Road-network scenarios (Marrakech)\n" + markdown_table(demo_report) +
         "\n\n## Scaling on synthetic asymmetric instances\n" + markdown_table(scaling_report) +
+        f"\n\n## Study: SA neighbourhood × cooling schedule ({sensitivity['instance']}, "
+        f"{sensitivity['n_employees']} employees, {len(sensitivity['seeds'])} seeds)\n\n" + "\n".join(sens) +
         "\n\n## Notes\n\n" + "\n".join(f"- {x}" for x in demo_report["notes"]) + "\n",
         encoding="utf-8")
     log(f"wrote {docs}")

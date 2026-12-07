@@ -17,6 +17,15 @@
   --color-mut: #c084fc;
   --color-bad: #f87171;
   --color-gold: #facc15;
+  /* algorithm accents (same values as ALG_COLOR in lib/format.ts) */
+  --color-ga: #338ced;
+  --color-sa: #d28e05;
+  /* annealing temperature scale: hot -> cold */
+  --color-hot: #ef4444;
+  --color-warm: #f97316;
+  --color-mild: #facc15;
+  --color-cool: #22d3ee;
+  --color-cold: #3b82f6;
   --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
 }

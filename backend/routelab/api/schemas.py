@@ -7,9 +7,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ProviderName = Literal["road", "euclidean", "osrm"]
-AlgorithmName = Literal["genetic", "random_search", "nearest_neighbor", "nearest_neighbor_2opt", "brute_force",
-                        "held_karp"]
+AlgorithmName = Literal["genetic", "simulated_annealing"]
 MutationName = Literal["swap", "inversion", "insertion"]
+NeighborhoodName = Literal["swap", "inversion", "insertion", "mixed"]
 
 
 class LocationIn(BaseModel):
@@ -83,13 +83,43 @@ class GAConfigIn(BaseModel):
         return self
 
 
+class SAConfigIn(BaseModel):
+    """Simulated Annealing settings. Temperatures are in metres (the objective's unit)."""
+
+    model_config = ConfigDict(extra="forbid")
+    initial_temperature: Optional[float] = Field(default=None, ge=0, le=1e7)  # None -> automatic calibration
+    initial_acceptance: float = Field(default=0.8, gt=0, lt=1)
+    calibration_samples: int = Field(default=100, ge=1, le=10_000)
+    min_temperature: Optional[float] = Field(default=None, ge=0, le=1e7)
+    final_temperature_ratio: float = Field(default=1e-3, gt=0, lt=1)
+    cooling_schedule: Literal["geometric", "linear"] = "geometric"
+    cooling_rate: Optional[float] = Field(default=None, gt=0, lt=1)
+    linear_step: Optional[float] = Field(default=None, gt=0)
+    iterations_per_temperature: int = Field(default=100, ge=1, le=100_000)
+    max_iterations: Optional[int] = Field(default=25_000, ge=1, le=2_000_000)
+    stagnation_limit: Optional[int] = Field(default=None, ge=1, le=2_000_000)
+    neighborhood: NeighborhoodName = "swap"
+    record_initial_moves: int = Field(default=40, ge=0, le=500)
+    record_moves_per_level: int = Field(default=2, ge=0, le=20)
+    trace_points: int = Field(default=1500, ge=0, le=5000)
+
+    @model_validator(mode="after")
+    def _temperatures(self):
+        if (self.initial_temperature is not None and self.min_temperature is not None
+                and self.min_temperature > self.initial_temperature):
+            raise ValueError("min_temperature cannot exceed initial_temperature")
+        return self
+
+
 class OptimizationRunIn(BaseModel):
     scenario_id: str
     provider: ProviderName = "road"
     algorithm: AlgorithmName = "genetic"
     seed: Optional[int] = 42
     ga: GAConfigIn = GAConfigIn()
+    sa: SAConfigIn = SAConfigIn()
     max_evaluations: Optional[int] = Field(default=None, ge=1, le=5_000_000)
+    initial_genes: Optional[list[int]] = None  # optional explicit starting route
 
 
 class GenesIn(BaseModel):
@@ -126,6 +156,17 @@ class MutationLabIn(BaseModel):
     positions: tuple[int, int]
 
 
+class AnnealingMoveLabIn(BaseModel):
+    """Score one neighbour move and its Metropolis acceptance probability at a given temperature."""
+
+    scenario_id: str
+    provider: ProviderName = "road"
+    genes: list[int]
+    operator: MutationName = "swap"
+    positions: tuple[int, int]
+    temperature: float = Field(ge=0, le=1e7)
+
+
 class BenchmarkInstanceIn(BaseModel):
     scenario_id: Optional[str] = None
     provider: ProviderName = "road"
@@ -142,13 +183,12 @@ class BenchmarkInstanceIn(BaseModel):
 
 class BenchmarkRunIn(BaseModel):
     instances: list[BenchmarkInstanceIn] = Field(min_length=1, max_length=10)
-    algorithms: list[Literal["genetic", "random_search", "nearest_neighbor", "nearest_neighbor_2opt",
-                             "brute_force"]] = Field(
-        default=["random_search", "nearest_neighbor", "nearest_neighbor_2opt", "genetic", "brute_force"],
-        min_length=1)
+    algorithms: list[AlgorithmName] = Field(default=["genetic", "simulated_annealing"], min_length=1)
     seeds: list[int] = Field(default=[0, 1, 2, 3, 4], min_length=1, max_length=30)
     evaluation_budget: int = Field(default=20_000, ge=100, le=500_000)
     ga: GAConfigIn = GAConfigIn()
+    sa: SAConfigIn = SAConfigIn()
+    shared_initial_route: bool = True
 
 
 class JobOut(BaseModel):

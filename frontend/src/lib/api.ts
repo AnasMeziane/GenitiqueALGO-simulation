@@ -1,5 +1,5 @@
 // Typed client for the RouteLab backend.
-import type { BenchmarkReport, Genes, GenerationSnapshot, ReproductionEvent, RouteGeometryDTO, Scenario, SnapInfo, StoryBundle } from "./types";
+import type { AnnealingMove, AnnealingSnapshot, BenchmarkReport, Genes, GenerationSnapshot, ReproductionEvent, RouteGeometryDTO, Scenario, SnapInfo, StoryBundle, TemperatureCalibration, TracePoint } from "./types";
 
 export const API_BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
@@ -65,13 +65,36 @@ export interface GAConfigIn {
   record_reproductions_per_generation?: number;
 }
 
+/** Simulated Annealing settings (temperatures in metres, the objective's unit). null = automatic. */
+export interface SAConfigIn {
+  initial_temperature: number | null;
+  initial_acceptance: number;
+  calibration_samples?: number;
+  min_temperature?: number | null;
+  final_temperature_ratio: number;
+  cooling_schedule: "geometric" | "linear";
+  cooling_rate?: number | null;
+  linear_step?: number | null;
+  iterations_per_temperature: number;
+  max_iterations: number | null;
+  stagnation_limit?: number | null;
+  neighborhood: "swap" | "inversion" | "insertion" | "mixed";
+}
+
+export type AlgorithmId = "genetic" | "simulated_annealing";
+
+export type HistoryResponse =
+  | { kind: "genetic"; snapshots: GenerationSnapshot[]; generations: number }
+  | { kind: "annealing"; snapshots: AnnealingSnapshot[]; levels: number; calibration: TemperatureCalibration | null; trace: TracePoint[]; initial_genes: Genes; initial_distance_m: number; stop_reason: string; recorded_moves: number };
+
 export interface OptimizationStatus extends JobInfo {
-  result?: { algorithm: string; best_genes: Genes; best_distance_m: number; evaluations: number; runtime_s: number; seed: number | null; status: string };
+  result?: { algorithm: string; best_genes: Genes; best_distance_m: number; evaluations: number; runtime_s: number; seed: number | null; status: string; extra?: Record<string, number | string | null> };
   convergence?: [number, number][];
 }
 
 export type StreamMessage =
   | { type: "generation"; snapshot: GenerationSnapshot }
+  | { type: "level"; snapshot: AnnealingSnapshot }
   | { type: "improved"; generation: number; genes: Genes; distance_m: number }
   | { type: "completed"; result: OptimizationStatus["result"] }
   | { type: "progress"; progress: number; message: string; status: string }
@@ -90,15 +113,16 @@ export const api = {
     post<{ points: { lat: number; lon: number }[] }>("/api/scenarios/random-points", { city, count, seed, exclude }),
   validate: (city: string, locations: { lat: number; lon: number }[]) =>
     post<{ results: (SnapInfo & { valid: boolean })[] }>("/api/locations/validate", { city, locations }),
-  runOptimization: (body: { scenario_id: string; provider: string; algorithm: string; seed: number | null; ga: GAConfigIn }) =>
+  runOptimization: (body: { scenario_id: string; provider: string; algorithm: AlgorithmId; seed: number | null; ga: GAConfigIn; sa: SAConfigIn }) =>
     post<JobInfo>("/api/optimization/run", body),
   optimization: (id: string) => req<OptimizationStatus>(`/api/optimization/${id}`),
   cancelOptimization: (id: string) => post<JobInfo>(`/api/optimization/${id}/cancel`, {}),
-  history: (id: string) => req<{ snapshots: GenerationSnapshot[] }>(`/api/optimization/${id}/history?include_population=true`),
+  history: (id: string) => req<HistoryResponse>(`/api/optimization/${id}/history?include_population=true`),
+  moves: (id: string, level?: number) => req<{ moves: AnnealingMove[] }>(`/api/optimization/${id}/moves${level !== undefined ? `?level=${level}` : ""}`),
   reproductions: (id: string, generation?: number) =>
     req<{ reproductions: ReproductionEvent[] }>(`/api/optimization/${id}/reproductions${generation !== undefined ? `?generation=${generation}` : ""}`),
-  optimizationRoute: (id: string, generation?: number) =>
-    req<RouteGeometryDTO>(`/api/optimization/${id}/route${generation !== undefined ? `?generation=${generation}` : ""}`),
+  optimizationRoute: (id: string, generation?: number, which: "best_so_far" | "current" = "best_so_far") =>
+    req<RouteGeometryDTO>(`/api/optimization/${id}/route${generation !== undefined ? `?generation=${generation}&which=${which}` : ""}`),
   routeGeometry: (scenario_id: string, provider: string, genes: Genes) => post<RouteGeometryDTO>("/api/routes/geometry", { scenario_id, provider, genes }),
   crossover: (body: { scenario_id?: string; parent1: Genes; parent2: Genes; cut_start: number; cut_end: number }) =>
     post<{ trace: import("./types").CrossoverTrace; distances_m?: Record<string, number> }>("/api/lab/crossover", body),
@@ -116,7 +140,18 @@ export const api = {
 };
 
 /** Story bundle: from the API when it is running, otherwise the static offline copy. */
-export async function loadStoryBundle(): Promise<{ bundle: StoryBundle; source: "api" | "static" }> {
+let bundlePromise: Promise<{ bundle: StoryBundle; source: "api" | "static" }> | null = null;
+
+/** The story bundle, downloaded once per page and shared by Home and every story track. */
+export function loadStoryBundle(): Promise<{ bundle: StoryBundle; source: "api" | "static" }> {
+  bundlePromise ??= fetchStoryBundle().catch((e) => {
+    bundlePromise = null; // allow a retry
+    throw e;
+  });
+  return bundlePromise;
+}
+
+async function fetchStoryBundle(): Promise<{ bundle: StoryBundle; source: "api" | "static" }> {
   try {
     const r = await fetch(`${API_BASE}/api/demo/bundle`);
     if (r.ok && (r.headers.get("content-type") ?? "").includes("json")) return { bundle: await r.json(), source: "api" };

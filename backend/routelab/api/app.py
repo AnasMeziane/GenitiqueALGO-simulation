@@ -32,20 +32,20 @@ from ..distance import (
 )
 from ..domain import Bus, Employee, GeographicLocation, Route
 from ..optimization import (
-    BruteForce,
     GAConfig,
     GeneticAlgorithm,
-    HeldKarp,
-    NearestNeighbor,
-    NearestNeighborTwoOpt,
     OrderCrossover,
-    RandomSearch,
+    SAConfig,
+    SimulatedAnnealing,
+    metropolis_probability,
     mutation_by_name,
 )
+from ..optimization.acceptance import EQUAL_TOLERANCE_M
 from ..scenarios import Scenario, ScenarioGenerator, ScenarioNotFoundError, ScenarioService
-from ..simulation import BestSolutionImproved, GenerationCompleted, SimulationEngine
+from ..simulation import BestSolutionImproved, GenerationCompleted, SimulationEngine, TemperatureLevelCompleted
 from .jobs import Job, JobManager
 from .schemas import (
+    AnnealingMoveLabIn,
     BenchmarkRunIn,
     CrossoverLabIn,
     MutationLabIn,
@@ -71,7 +71,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         jobs.shutdown()
 
     app = FastAPI(title="RouteLab API", version=__version__, lifespan=lifespan,
-                  description="Evolving the perfect bus route — Genetic Algorithm engine on real road networks.")
+                  description="Genetic Algorithm vs Simulated Annealing on a real employee bus route (OpenStreetMap roads).")
     app.state.service = service
     app.state.jobs = jobs
     app.state.settings = settings
@@ -215,11 +215,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def _optimizer(body: OptimizationRunIn):
         if body.algorithm == "genetic":
             return GeneticAlgorithm(GAConfig(**body.ga.model_dump()))
-        if body.algorithm == "random_search":
-            return RandomSearch(body.max_evaluations or 20_000)
-        return {"nearest_neighbor": NearestNeighbor, "nearest_neighbor_2opt": NearestNeighborTwoOpt,
-                "brute_force": lambda: BruteForce(settings.limits.max_brute_force_employees),
-                "held_karp": lambda: HeldKarp(settings.limits.max_exact_employees)}[body.algorithm]()
+        return SimulatedAnnealing(SAConfig(**body.sa.model_dump()))
 
     @app.post("/api/optimization/run", status_code=202)
     def run_optimization(body: OptimizationRunIn):
@@ -230,20 +226,27 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             job.message = "preparing road distances"
             prepared = service.prepare(body.scenario_id, body.provider)
             job.meta["prepared"] = prepared
+            if body.initial_genes is not None:
+                Route.validate_genes(body.initial_genes, prepared.matrix.n_employees)
             job.message = "optimizing"
             gens = max(1, body.ga.generations) if body.algorithm == "genetic" else 1
+            sa_horizon = min(x for x in (body.sa.max_iterations, body.max_evaluations, 10**12) if x is not None)
             engine = SimulationEngine(optimizer)
 
             def on_event(ev):
                 if isinstance(ev, GenerationCompleted) and ev.snapshot is not None:
                     job.progress = min(0.999, ev.generation / gens)
                     job.push({"type": "generation", "snapshot": ev.snapshot.to_dict()})
+                elif isinstance(ev, TemperatureLevelCompleted) and ev.snapshot is not None:
+                    job.progress = min(0.999, ev.snapshot.iteration / sa_horizon)
+                    job.push({"type": "level", "snapshot": ev.snapshot.to_dict()})
                 elif isinstance(ev, BestSolutionImproved):
                     job.push({"type": "improved", "generation": ev.generation, "genes": list(ev.genes),
                               "distance_m": round(ev.distance, 2)})
 
             engine.subscribe(on_event)
-            run = engine.run(prepared.matrix, seed=body.seed, max_evaluations=body.max_evaluations, cancel=job.cancel)
+            run = engine.run(prepared.matrix, seed=body.seed, max_evaluations=body.max_evaluations, cancel=job.cancel,
+                             initial_solution=body.initial_genes)
             job.push({"type": "completed", "result": run.result.summary(), "event_counts": run.event_counts})
             return run
 
@@ -283,21 +286,34 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         run = _run_of(_job(job_id, "optimization"))
         h = run.result.history
         if h is None:
-            return {"snapshots": [], "note": "this algorithm has no generational history"}
+            return {"snapshots": [], "note": "this algorithm has no recorded history"}
         snaps = []
         for s in h.snapshots[::every]:
             d = s.to_dict()
             if not include_population:
                 d.pop("population_distances", None)
             snaps.append(d)
-        return {"snapshots": snaps, "generations": len(h.snapshots)}
+        if getattr(h, "kind", "") == "annealing":
+            return {"kind": "annealing", "snapshots": snaps, "levels": len(h.snapshots),
+                    "calibration": h.calibration.to_dict() if h.calibration else None,
+                    "trace": [[i, round(c, 2), round(b, 2), round(t, 4)] for i, c, b, t in h.trace],
+                    "initial_genes": list(h.initial_genes), "initial_distance_m": round(h.initial_distance, 2),
+                    "stop_reason": h.stop_reason, "recorded_moves": len(h.moves)}
+        return {"kind": "genetic", "snapshots": snaps, "generations": len(h.snapshots)}
 
     @app.get("/api/optimization/{job_id}/reproductions")
     def reproductions(job_id: str, generation: Optional[int] = None):
         run = _run_of(_job(job_id, "optimization"))
         h = run.result.history
-        reps = [] if h is None else [r for r in h.reproductions if generation is None or r.generation == generation]
+        reps = [r for r in getattr(h, "reproductions", []) if generation is None or r.generation == generation]
         return {"reproductions": [r.to_dict() for r in reps[:200]]}
+
+    @app.get("/api/optimization/{job_id}/moves")
+    def annealing_moves(job_id: str, level: Optional[int] = None, limit: int = Query(500, ge=1, le=5000)):
+        """Recorded Simulated Annealing moves (every move of the first iterations + the first of each level)."""
+        run = _run_of(_job(job_id, "optimization"))
+        moves = [m for m in getattr(run.result.history, "moves", []) if level is None or m.level == level]
+        return {"moves": [m.to_dict() for m in moves[:limit]]}
 
     @app.get("/api/optimization/{job_id}/route")
     def optimization_route(job_id: str, generation: Optional[int] = None, which: str = "best_so_far"):
@@ -305,12 +321,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         run = _run_of(job)
         prepared = job.meta["prepared"]
         genes = run.result.best_genes
-        if generation is not None:
+        if generation is not None:  # a GA generation, or an SA temperature level
             h = run.result.history
             if h is None or not 0 <= generation < len(h.snapshots):
                 raise HTTPException(404, "generation not in history")
             s = h.snapshots[generation]
-            genes = s.best_so_far_genes if which == "best_so_far" else s.best_genes
+            genes = s.best_so_far_genes if which == "best_so_far" else getattr(s, "current_genes", None) or s.best_genes
         return _geometry(prepared, genes)
 
     @app.get("/api/optimization/{job_id}/export")
@@ -404,6 +420,22 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             out["distance_after_m"] = round(m.route_length(rec.after), 2)
         return out
 
+    @app.post("/api/lab/annealing/move")
+    async def lab_annealing_move(body: AnnealingMoveLabIn):
+        """One neighbour move scored on the road matrix, with its Metropolis acceptance probability."""
+        m = await run_in_threadpool(_matrix_for, body.scenario_id, body.provider)
+        n = len(body.genes)
+        Route.validate_genes(body.genes, m.n_employees)
+        rec = mutation_by_name(body.operator).mutate(tuple(body.genes), np.random.default_rng(0),
+                                                     positions=tuple(body.positions))
+        before, after = m.route_length(rec.before), m.route_length(rec.after)
+        delta = after - before
+        p = metropolis_probability(delta, body.temperature)
+        kind = "improved" if delta < -EQUAL_TOLERANCE_M else "equal" if delta <= EQUAL_TOLERANCE_M else "worse"
+        return {"move": rec.to_dict(), "n": n, "distance_before_m": round(before, 2),
+                "distance_after_m": round(after, 2), "delta_m": round(delta, 2), "temperature": body.temperature,
+                "acceptance_probability": round(p, 6), "kind": kind}
+
     @app.post("/api/lab/evaluate")
     async def lab_evaluate(body: RouteGeometryIn):
         m = await run_in_threadpool(_matrix_for, body.scenario_id, body.provider)
@@ -433,9 +465,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                     instances.append(BenchmarkInstance(f"synthetic-{inst.synthetic_size}-s{inst.synthetic_seed}", m,
                                                        "synthetic", 0.0, "random planar instance"))
             ga = body.ga.model_dump(exclude={"generations", "record_reproductions_per_generation", "stagnation_limit"})
-            cfg = BenchmarkConfig(algorithms=list(body.algorithms), seeds=list(body.seeds),
-                                  evaluation_budget=body.evaluation_budget, ga=ga,
-                                  brute_force_max_employees=lim.max_brute_force_employees,
+            sa = body.sa.model_dump(exclude={"max_iterations", "stagnation_limit", "record_initial_moves",
+                                             "record_moves_per_level", "trace_points"})
+            cfg = BenchmarkConfig(algorithms=list(dict.fromkeys(body.algorithms)), seeds=list(body.seeds),
+                                  evaluation_budget=body.evaluation_budget, ga=ga, sa=sa,
+                                  shared_initial_route=body.shared_initial_route,
                                   exact_max_employees=lim.max_exact_employees,
                                   time_limit_s=lim.max_benchmark_seconds)
 
@@ -455,6 +489,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             for f in sorted(d.glob("*.json")):
                 try:
                     rep = json.loads(f.read_text(encoding="utf-8"))
+                    if rep.get("format") != "routelab.benchmark/2":
+                        continue  # legacy multi-algorithm reports are not part of the GA vs SA comparison
                     saved.append({"id": f"saved:{f.stem}", "title": rep.get("title", f.stem),
                                   "instances": [i["id"] for i in rep["instances"]],
                                   "timestamp": rep["environment"]["timestamp_utc"]})

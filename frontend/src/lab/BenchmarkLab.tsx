@@ -6,17 +6,14 @@ import { ALG_COLOR, ALG_LABEL, ALG_ORDER, km } from "../lib/format";
 import { boundsOf } from "../lib/geo";
 import { LegLibrary, shapeFromDTO } from "../lib/routeGeometry";
 import type { BenchmarkReport, LonLat, StoryBundle } from "../lib/types";
-import { BenchmarkCharts, ConvergenceRace, ResultsTable, ScalingChart } from "./charts";
+import { BenchmarkCharts, ConvergenceRace, HeadToHead, ResultsTable, ScalingChart, SensitivityTable } from "./charts";
 
-type Tab = "race" | "quality" | "runtime" | "scaling" | "table";
-const TABS: [Tab, string][] = [["race", "Algorithm race"], ["quality", "Solution quality"], ["runtime", "Runtime"], ["scaling", "Problem size"], ["table", "Scientific tables"]];
+type Tab = "race" | "quality" | "h2h" | "runtime" | "scaling" | "settings" | "table";
+const TABS: [Tab, string][] = [["race", "Convergence race"], ["quality", "Solution quality"], ["h2h", "Head to head"], ["runtime", "Runtime"], ["scaling", "Problem size"], ["settings", "SA settings"], ["table", "Scientific tables"]];
 
 const HOW: Record<string, string> = {
-  genetic: "Evolves a population: tournament selection → order crossover → mutation, keeping elites. Searches globally, many evaluations.",
-  random_search: "Samples complete random routes and keeps the best. The baseline for 'no intelligence'.",
-  nearest_neighbor: "Builds one route greedily from the station: next stop = closest uncollected employee (outgoing direction).",
-  nearest_neighbor_2opt: "Starts from Nearest Neighbor, then repeatedly reverses the segment that shortens the route most (asymmetric-aware delta).",
-  brute_force: "Enumerates all n! routes. Exact, only possible for tiny n.",
+  genetic: "Evolves a population: tournament selection → order crossover → mutation, keeping elites. Spreads the budget over many routes at once.",
+  simulated_annealing: "Improves one route by small moves; a longer neighbour is accepted with probability e^(−Δ/T) while the temperature cools. Spends the whole budget on one trajectory.",
 };
 
 export function BenchmarkLab() {
@@ -31,7 +28,7 @@ export function BenchmarkLab() {
   const [error, setError] = useState<string | null>(null);
   const [presets, setPresets] = useState<{ id: string; name: string; n_employees: number }[]>([]);
   // new benchmark form
-  const [form, setForm] = useState({ scenarios: ["marrakech-small"] as string[], sizes: "6, 10, 15", seeds: 5, budget: 10000, algorithms: ["genetic", "nearest_neighbor", "nearest_neighbor_2opt", "random_search", "brute_force"] });
+  const [form, setForm] = useState({ scenarios: ["marrakech-small"] as string[], sizes: "6, 10, 15", seeds: 10, budget: 10000, neighborhood: "inversion", cooling: "geometric", shared: true });
 
   useEffect(() => {
     loadStoryBundle().then((r) => setBundle(r.bundle)).catch(() => undefined);
@@ -85,7 +82,10 @@ export function BenchmarkLab() {
     const instances = [...form.scenarios.map((s) => ({ scenario_id: s })), ...sizes.map((n) => ({ synthetic_size: n, synthetic_seed: n }))];
     if (!instances.length) return setError("Choose at least one instance.");
     try {
-      const j = await api.runBenchmark({ instances, algorithms: form.algorithms, seeds: Array.from({ length: form.seeds }, (_, i) => i), evaluation_budget: form.budget });
+      const j = await api.runBenchmark({
+        instances, algorithms: ["genetic", "simulated_annealing"], seeds: Array.from({ length: form.seeds }, (_, i) => i), evaluation_budget: form.budget,
+        sa: { neighborhood: form.neighborhood, cooling_schedule: form.cooling }, shared_initial_route: form.shared,
+      });
       setJob(j);
     } catch (e) { setError((e as Error).message); }
   }
@@ -103,7 +103,8 @@ export function BenchmarkLab() {
           {online === false && <p className="mt-2 text-[11px] text-ink-400">Backend offline — showing the benchmark reports bundled with the demo. Running new benchmarks needs the backend.</p>}
           {report && (
             <div className="mt-3 space-y-1 text-[11px] text-ink-400">
-              <div>{report.config.seeds.length} seeds · budget {(report.config.evaluation_budget ?? 0).toLocaleString("en-US")} evaluations</div>
+              <div>{report.config.seeds.length} seeds · budget {(report.config.evaluation_budget ?? 0).toLocaleString("en-US")} evaluations{report.config.shared_initial_route ? " · shared starting routes" : ""}</div>
+              {report.config.sa && <div>SA: {String(report.config.sa.neighborhood ?? "swap")} moves, {String(report.config.sa.cooling_schedule ?? "geometric")} cooling, automatic T₀</div>}
               <div>{report.environment.platform}</div>
               <div>Python {report.environment.python} · NumPy {report.environment.numpy} · {report.environment.timestamp_utc}</div>
             </div>
@@ -125,13 +126,19 @@ export function BenchmarkLab() {
             <label>Seeds<input type="number" min={1} max={30} className="field mt-0.5" value={form.seeds} onChange={(e) => setForm({ ...form, seeds: Number(e.target.value) })} /></label>
             <label>Eval. budget<input type="number" min={100} step={1000} className="field mt-0.5" value={form.budget} onChange={(e) => setForm({ ...form, budget: Number(e.target.value) })} /></label>
           </div>
-          <div className="mt-2 space-y-1">
+          <div className="mt-2 text-xs text-ink-300">Simulated Annealing</div>
+          <div className="mt-1 grid grid-cols-2 gap-2 text-xs text-ink-300">
+            <label>Move<select className="field mt-0.5" value={form.neighborhood} onChange={(e) => setForm({ ...form, neighborhood: e.target.value })}>{["inversion", "swap", "insertion", "mixed"].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
+            <label>Cooling<select className="field mt-0.5" value={form.cooling} onChange={(e) => setForm({ ...form, cooling: e.target.value })}><option value="geometric">geometric</option><option value="linear">linear</option></select></label>
+          </div>
+          <label className="mt-2 flex items-center gap-2 text-xs text-ink-300">
+            <input type="checkbox" checked={form.shared} onChange={(e) => setForm({ ...form, shared: e.target.checked })} /> same starting route per seed
+          </label>
+          <div className="mt-2 space-y-1 text-xs text-ink-300">
             {ALG_ORDER.map((a) => (
-              <label key={a} className="flex items-center gap-2 text-xs">
-                <input type="checkbox" checked={form.algorithms.includes(a)} onChange={(e) => setForm({ ...form, algorithms: e.target.checked ? [...form.algorithms, a] : form.algorithms.filter((x) => x !== a) })} />
-                <span className="h-2 w-2 rounded-full" style={{ background: ALG_COLOR[a] }} /> {ALG_LABEL[a]}
-              </label>
+              <div key={a} className="flex items-center gap-2"><span className="h-2 w-2 rounded-full" style={{ background: ALG_COLOR[a] }} /> {ALG_LABEL[a]}</div>
             ))}
+            <div className="text-[11px] text-ink-400">Both always run, with identical seeds and evaluation budget.</div>
           </div>
           {!running ? (
             <button className="btn btn-primary mt-3 w-full justify-center" onClick={start} disabled={!online}><Play size={14} /> Run benchmark</button>
@@ -153,13 +160,13 @@ export function BenchmarkLab() {
           <div className="flex gap-1" role="tablist">
             {TABS.map(([t, l]) => <button key={t} role="tab" aria-selected={tab === t} className={`btn ${tab === t ? "btn-active" : ""}`} onClick={() => setTab(t)}>{l}</button>)}
           </div>
-          {report && tab !== "scaling" && tab !== "table" && (
+          {report && tab !== "scaling" && tab !== "table" && tab !== "settings" && (
             <select className="field !w-auto" value={instance} onChange={(e) => setInstance(e.target.value)} aria-label="Problem instance">
               {report.instances.map((i) => <option key={i.id} value={i.id}>{i.id} · {i.n_employees} employees{i.optimum_m ? " · optimum known" : ""}</option>)}
             </select>
           )}
         </div>
-        {!report && <div className="panel grid h-64 place-items-center text-ink-400">{online === null ? "Loading…" : "No benchmark report yet."}</div>}
+        {!report && tab !== "settings" && <div className="panel grid h-64 place-items-center text-ink-400">{online === null ? "Loading…" : "No benchmark report yet."}</div>}
         {report && tab === "race" && (
           <>
             <div className="panel p-4"><ConvergenceRace report={report} instance={instance} height={320} /></div>
@@ -167,7 +174,13 @@ export function BenchmarkLab() {
           </>
         )}
         {report && tab === "quality" && <div className="panel p-4"><BenchmarkCharts report={report} instance={instance} show="quality" /></div>}
+        {report && tab === "h2h" && <div className="panel max-w-3xl p-4"><HeadToHead report={report} instance={instance} /></div>}
         {report && tab === "runtime" && <div className="panel max-w-3xl p-4"><BenchmarkCharts report={report} instance={instance} show="runtime" /></div>}
+        {tab === "settings" && (
+          <div className="panel max-w-4xl p-4">
+            {bundle?.sa_sensitivity ? <SensitivityTable study={bundle.sa_sensitivity} /> : <div className="text-sm text-ink-400">The SA settings study ships with the demo bundle (python backend/scripts/build_demo.py).</div>}
+          </div>
+        )}
         {report && tab === "scaling" && (
           <div className="panel p-4">
             {report.instances.length > 1 ? <ScalingChart report={report} height={360} /> : <div className="text-sm text-ink-400">This report has a single instance. Choose the scaling report or run several sizes.</div>}
@@ -180,7 +193,7 @@ export function BenchmarkLab() {
               <summary className="cursor-pointer text-ink-200">All {report.runs.length} individual runs</summary>
               <div className="mt-2 max-h-96 overflow-y-auto font-mono text-[11px]">
                 {report.runs.map((r, i) => (
-                  <div key={i}>{r.instance} · {ALG_LABEL[r.algorithm]} · seed {r.seed} · {km(r.best_distance_m, 3)} · {(r.runtime_s * 1000).toFixed(1)} ms · {r.evaluations} evals{r.gap_percent !== null ? ` · gap ${r.gap_percent.toFixed(2)}%` : ""}</div>
+                  <div key={i}>{r.instance} · {ALG_LABEL[r.algorithm] ?? r.algorithm} · seed {r.seed} · {km(r.best_distance_m, 3)} · {(r.runtime_s * 1000).toFixed(1)} ms · {r.evaluations} evals{r.gap_percent !== null ? ` · gap ${r.gap_percent.toFixed(2)}%` : ""}{r.extra?.initial_temperature != null ? ` · T₀ ${Number(r.extra.initial_temperature).toFixed(0)} m · accept ${(Number(r.extra.acceptance_rate) * 100).toFixed(0)}%` : ""}</div>
                 ))}
               </div>
             </details>
@@ -219,15 +232,15 @@ function AlgorithmRoutes({ report, instance, bundle, online }: { report: Benchma
   const all = Object.values(shapes).flat();
   const bounds = all.length ? boundsOf(all) : null;
   return (
-    <div className="grid grid-cols-5 gap-3">
+    <div className="grid grid-cols-2 gap-3">
       {algs.map((a) => (
         <div key={a} className="panel p-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-white"><span className="h-2.5 w-2.5 rounded-full" style={{ background: ALG_COLOR[a] }} />{ALG_LABEL[a]}</div>
-          <p className="mt-1 min-h-16 text-[11px] leading-snug text-ink-400">{HOW[a]}</p>
+          <p className="mt-1 text-[11px] leading-snug text-ink-400">{HOW[a]}</p>
           <div className="mt-2 grid h-[110px] place-items-center rounded-lg bg-ink-950/60">
-            {bounds && shapes[a] ? <RoutePreview coords={shapes[a]} bounds={bounds} width={200} height={106} color={ALG_COLOR[a]} /> : <span className="text-[10px] text-ink-400">{inst?.kind === "scenario" ? "route preview needs the backend" : "synthetic instance (no map)"}</span>}
+            {bounds && shapes[a] ? <RoutePreview coords={shapes[a]} bounds={bounds} width={420} height={106} color={ALG_COLOR[a]} /> : <span className="text-[10px] text-ink-400">{inst?.kind === "scenario" ? "route preview needs the backend" : "synthetic instance (no map)"}</span>}
           </div>
-          <div className="mt-2 text-xs tabular text-ink-200">best {km(bestRuns[a].best_distance_m)} · seed {bestRuns[a].seed}</div>
+          <div className="mt-2 text-xs tabular text-ink-200">best of {report.runs.filter((r) => r.instance === instance && r.algorithm === a).length} runs: {km(bestRuns[a].best_distance_m)} (seed {bestRuns[a].seed})</div>
         </div>
       ))}
     </div>

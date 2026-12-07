@@ -1,5 +1,8 @@
 """Typed simulation events emitted by optimizers through an ``EventListener``.
 
+The ``generation`` field is the optimizer's own step counter: a GA generation,
+or a Simulated Annealing temperature level.
+
 Granularity: per-generation events (FitnessEvaluated, ElitePreserved,
 GenerationCompleted, BestSolutionImproved) are emitted every generation.
 Per-reproduction events (ParentsSelected, CrossoverStarted, SegmentInherited,
@@ -14,11 +17,14 @@ from dataclasses import asdict, dataclass
 from typing import ClassVar, Optional, Protocol
 
 from .records import (
+    AnnealingEvent,
+    AnnealingSnapshot,
     ChildTrace,
     FillStep,
     GenerationSnapshot,
     Genes,
     MutationRecord,
+    TemperatureCalibration,
     TournamentRecord,
     _plain,
 )
@@ -124,6 +130,28 @@ class OptimizationCompleted(SimulationEvent):
     type: ClassVar[str] = "OptimizationCompleted"
 
 
+@dataclass(frozen=True)
+class AnnealingStarted(SimulationEvent):
+    initial_genes: Genes = ()
+    initial_distance: float = 0.0
+    calibration: Optional[TemperatureCalibration] = None
+    type: ClassVar[str] = "AnnealingStarted"
+
+
+@dataclass(frozen=True)
+class MoveEvaluated(SimulationEvent):
+    """Emitted only for the moves the annealer was configured to record (bounded volume)."""
+
+    move: Optional[AnnealingEvent] = None
+    type: ClassVar[str] = "MoveEvaluated"
+
+
+@dataclass(frozen=True)
+class TemperatureLevelCompleted(SimulationEvent):
+    snapshot: Optional[AnnealingSnapshot] = None
+    type: ClassVar[str] = "TemperatureLevelCompleted"
+
+
 class EventListener(Protocol):
     def __call__(self, event: SimulationEvent) -> None: ...
 
@@ -136,8 +164,11 @@ def child_events(generation: int, idx: int, trace: ChildTrace, child: int) -> li
     ]
 
 
-ALL_EVENT_TYPES = [
+GA_EVENT_TYPES = [
     PopulationInitialized, FitnessEvaluated, ParentsSelected, CrossoverStarted, SegmentInherited,
     ChildGenerated, MutationApplied, ElitePreserved, GenerationCompleted, BestSolutionImproved,
     OptimizationCompleted,
 ]
+SA_EVENT_TYPES = [AnnealingStarted, MoveEvaluated, TemperatureLevelCompleted, BestSolutionImproved,
+                  OptimizationCompleted]
+ALL_EVENT_TYPES = list(dict.fromkeys(GA_EVENT_TYPES + SA_EVENT_TYPES))

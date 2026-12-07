@@ -1,134 +1,137 @@
-// Chapter 10 — Did evolution really win? (real benchmark results, nothing invented)
+// Chapter 13 — Evolution or annealing? (real benchmark results, nothing invented)
 import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 import { RoutePreview } from "../../components/RoutePreview";
-import { BenchmarkCharts, ConvergenceRace } from "../../lab/charts";
+import { BenchmarkCharts, ConvergenceRace, HeadToHead, SensitivityTable } from "../../lab/charts";
 import { ALG_COLOR, ALG_LABEL, km, pct } from "../../lib/format";
 import { shapeFromDTO } from "../../lib/routeGeometry";
-import type { BenchmarkReport } from "../../lib/types";
+import type { BenchmarkReport, SensitivityStudy } from "../../lib/types";
 import type { ChapterProps } from "../context";
 
 const DESCRIPTIONS: Record<string, string> = {
-  random_search: "Draw random routes, keep the best. No learning at all.",
-  nearest_neighbor: "Greedy: always drive to the closest employee not yet collected.",
-  nearest_neighbor_2opt: "Greedy start, then reverse route segments while that shortens it (local search).",
-  genetic: "A population evolves through selection, crossover and mutation.",
+  genetic: "A population of routes evolves: tournament selection, order crossover, mutation, elitism.",
+  simulated_annealing: "One route takes small steps; longer routes are sometimes accepted while the temperature is high.",
 };
 
+const fmtP = (p: number | null) => (p === null ? "—" : p < 0.001 ? "< 0.001" : p.toFixed(3));
+
+/** The verdict sentences, generated from the measured numbers. They must never overclaim. */
 export function verdictText(report: BenchmarkReport, instance: string): string[] {
   const agg = (alg: string) => report.aggregates.find((a) => a.instance === instance && a.algorithm === alg);
   const ga = agg("genetic");
-  const ls = agg("nearest_neighbor_2opt");
-  const rs = agg("random_search");
+  const sa = agg("simulated_annealing");
   const inst = report.instances.find((i) => i.id === instance);
+  const c = report.comparison?.find((x) => x.instance === instance);
   const out: string[] = [];
-  if (!ga || !ls || !inst) return out;
+  if (!ga || !sa || !inst) return out;
   const budget = report.config.evaluation_budget?.toLocaleString("en-US");
-  if (rs) out.push(`With the same budget of ${budget} route evaluations, the GA's mean (${km(ga.mean_m)}) beats Random Search's (${km(rs.mean_m)}) by ${pct(((rs.mean_m - ga.mean_m) / rs.mean_m) * 100)}: selection and recombination are much better than blind sampling.`);
-  const gap = ls.mean_m - ga.mean_m;
-  if (gap > 0 && gap >= ga.std_m)
-    out.push(`On ${inst.n_employees} employees the GA's mean (${km(ga.mean_m)}) is better than Nearest Neighbor + 2-Opt (${km(ls.mean_m)}), by more than its seed-to-seed spread.`);
-  else if (gap > 0)
-    out.push(`On ${inst.n_employees} employees the GA's mean (${km(ga.mean_m)}) is slightly below Nearest Neighbor + 2-Opt (${km(ls.mean_m)}) — a ${pct((gap / ls.mean_m) * 100)} difference, smaller than the GA's seed-to-seed spread (σ = ${(ga.std_m / 1000).toFixed(2)} km). Call it a tie, not a win.`);
-  else if (ga.best_m < ls.best_m) out.push(`Honest result: on average the GA (${km(ga.mean_m)} ± ${(ga.std_m / 1000).toFixed(2)} km over ${ga.runs} seeds) did not beat Nearest Neighbor + 2-Opt (${km(ls.mean_m)}); only its best seed did (${km(ga.best_m)}).`);
-  else out.push(`Honest result: Nearest Neighbor + 2-Opt (${km(ls.mean_m)}) beat every GA run (best ${km(ga.best_m)}).`);
-  const ratio = ga.mean_runtime_s / Math.max(ls.mean_runtime_s, 1e-6);
-  out.push(`Cost: the GA needed ${(ga.mean_runtime_s * 1000).toFixed(0)} ms per run vs ${(ls.mean_runtime_s * 1000).toFixed(1)} ms for 2-Opt (≈${Math.round(ratio)}× slower), and its result varies from seed to seed (σ = ${ga.std_m.toFixed(0)} m), while the deterministic heuristics always return the same route.`);
+  const diff = sa.mean_m - ga.mean_m;
+  const shorter = diff < 0 ? "Simulated Annealing" : "the Genetic Algorithm";
+  out.push(
+    `Same budget (${budget} route evaluations), same seeds${report.config.shared_initial_route ? ", same starting routes" : ""}: on ${inst.n_employees} employees SA's mean is ${km(sa.mean_m)} (σ ${(sa.std_m / 1000).toFixed(2)} km), the GA's ${km(ga.mean_m)} (σ ${(ga.std_m / 1000).toFixed(2)} km)` +
+      (Math.abs(diff) < 1 ? " — identical." : ` — ${shorter} is ${pct((Math.abs(diff) / Math.max(ga.mean_m, sa.mean_m)) * 100)} shorter on average.`),
+  );
+  if (c) {
+    out.push(`Seed by seed: SA found the shorter route ${c.sa_wins} times, the GA ${c.ga_wins} times, ${c.ties} ties.`);
+    if (c.verdict === "sa_better" || c.verdict === "ga_better") {
+      const who = c.verdict === "sa_better" ? "Simulated Annealing" : "the Genetic Algorithm";
+      out.push(`The difference is statistically significant (Wilcoxon signed-rank p = ${fmtP(c.wilcoxon_p)} < ${c.alpha}) with a ${c.a12_magnitude} effect (A12 = ${c.a12_sa_shorter?.toFixed(2)}): on this instance, ${who} is better.`);
+    } else if (c.min_attainable_p >= c.alpha) {
+      out.push(`With only ${c.pairs - c.ties} non-tied seed pairs, no test could reach significance (smallest possible p = ${c.min_attainable_p.toFixed(3)}). Call it a tie until more seeds are run.`);
+    } else {
+      out.push(`That difference is not statistically significant (Wilcoxon p = ${fmtP(c.wilcoxon_p)} ≥ ${c.alpha}): call it a tie on this instance, not a win.`);
+    }
+  }
+  if (inst.optimum_m && ga.mean_gap_percent !== null && sa.mean_gap_percent !== null) {
+    out.push(`Against the exact optimum (${km(inst.optimum_m)}): mean gap GA ${pct(ga.mean_gap_percent, 2)}, SA ${pct(sa.mean_gap_percent, 2)}; optimum found GA ${ga.optimal_hits}/${ga.runs}, SA ${sa.optimal_hits}/${sa.runs} runs.`);
+  }
+  const ratio = ga.mean_runtime_s / Math.max(sa.mean_runtime_s, 1e-9);
+  out.push(`Time: ${(ga.mean_runtime_s * 1000).toFixed(0)} ms per GA run vs ${(sa.mean_runtime_s * 1000).toFixed(0)} ms per SA run (${ratio >= 1 ? `SA ≈${ratio.toFixed(1)}× faster` : `GA ≈${(1 / ratio).toFixed(1)}× faster`} for the same number of evaluations, measured on ${report.environment.processor || "this machine"}).`);
   return out;
+}
+
+/** One sentence on how much SA depends on its move, from the sensitivity study. */
+export function sensitivitySentence(study: SensitivityStudy | undefined): string | null {
+  const rows = study?.rows.filter((r) => r.algorithm === "simulated_annealing") ?? [];
+  if (!study || rows.length < 2) return null;
+  const best = rows.reduce((a, b) => (b.mean_m < a.mean_m ? b : a));
+  const worst = rows.reduce((a, b) => (b.mean_m > a.mean_m ? b : a));
+  return `The move matters as much as the algorithm: on ${study.n_employees} employees, SA with ${best.neighborhood} moves and ${best.cooling_schedule} cooling averaged ${km(best.mean_m)}, with ${worst.neighborhood} moves and ${worst.cooling_schedule} cooling ${km(worst.mean_m)} — same budget, same seeds.`;
 }
 
 export function ChapterTen({ ctx, beat }: ChapterProps) {
   const { bundle } = ctx;
   const report = bundle.benchmark;
-  const [instance, setInstance] = useState(bundle.scenario.id);
-  const routes = useMemo(
-    () => ({
-      nearest_neighbor: bundle.baselines.nearest_neighbor ? shapeFromDTO(bundle.baselines.nearest_neighbor) : null,
-      nearest_neighbor_2opt: bundle.baselines.nearest_neighbor_2opt ? shapeFromDTO(bundle.baselines.nearest_neighbor_2opt) : null,
-      genetic: shapeFromDTO(bundle.race.ga),
-    }),
-    [bundle],
+  const [instance, setInstance] = useState(() => report.instances.reduce((a, b) => (b.n_employees > a.n_employees ? b : a)).id);
+  const routes = useMemo(() => ({ genetic: shapeFromDTO(bundle.race.ga), simulated_annealing: shapeFromDTO(bundle.race.sa) }), [bundle]);
+  const runs = { genetic: bundle.ga.summary, simulated_annealing: bundle.sa.summary };
+  const sens = sensitivitySentence(bundle.sa_sensitivity);
+
+  const picker = (
+    <div className="flex gap-1">
+      {report.instances.map((i) => (
+        <button key={i.id} className={`btn !py-1 ${instance === i.id ? "btn-active" : ""}`} onClick={() => setInstance(i.id)}>{i.n_employees} employees</button>
+      ))}
+    </div>
   );
-  const distances: Record<string, number | undefined> = {
-    nearest_neighbor: bundle.baselines.nearest_neighbor?.distance_m,
-    nearest_neighbor_2opt: bundle.baselines.nearest_neighbor_2opt?.distance_m,
-    genetic: bundle.race.ga.distance_m,
-  };
-  const small = report.instances.find((i) => i.optimum_m !== null);
-  const smallGa = small && report.aggregates.find((a) => a.instance === small.id && a.algorithm === "genetic");
-  const smallLs = small && report.aggregates.find((a) => a.instance === small.id && a.algorithm === "nearest_neighbor_2opt");
-  const large = report.instances.reduce((a, b) => (b.n_employees > a.n_employees ? b : a));
-  const largeGa = report.aggregates.find((a) => a.instance === large.id && a.algorithm === "genetic");
-  const largeLs = report.aggregates.find((a) => a.instance === large.id && a.algorithm === "nearest_neighbor_2opt");
 
   return (
     <div className="absolute inset-0 flex items-center justify-center pb-16">
       <div className="w-[min(1200px,95vw)] space-y-4">
         {beat === 0 && (
-          <div className="grid grid-cols-4 gap-3">
-            {(["random_search", "nearest_neighbor", "nearest_neighbor_2opt", "genetic"] as const).map((alg, k) => {
-              const shape = alg === "random_search" ? null : routes[alg];
-              return (
-                <motion.div key={alg} className="panel p-4" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: ctx.reduced ? 0 : k * 0.15 }}>
-                  <div className="font-semibold" style={{ color: ALG_COLOR[alg] }}>{ALG_LABEL[alg]}</div>
-                  <p className="mt-1 h-12 text-xs text-ink-300">{DESCRIPTIONS[alg]}</p>
-                  <div className="mt-2 grid h-[120px] place-items-center rounded-lg bg-ink-950/50">
-                    {shape ? <RoutePreview coords={shape.coords} bounds={ctx.bounds} width={240} height={116} color={ALG_COLOR[alg]} roads={ctx.roadsSample} /> : <span className="text-xs text-ink-400">{(report.config.evaluation_budget ?? 0).toLocaleString("en-US")} random routes per run</span>}
-                  </div>
-                  {distances[alg] !== undefined && <div className="mt-2 text-sm tabular text-white">{km(distances[alg]!)}</div>}
-                </motion.div>
-              );
-            })}
+          <div className="grid grid-cols-2 gap-4">
+            {(["genetic", "simulated_annealing"] as const).map((alg, k) => (
+              <motion.div key={alg} className="panel p-5" style={{ borderColor: `${ALG_COLOR[alg]}66` }} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: ctx.reduced ? 0 : k * 0.2 }}>
+                <div className="text-lg font-semibold" style={{ color: ALG_COLOR[alg] }}>{ALG_LABEL[alg]}</div>
+                <p className="mt-1 text-sm text-ink-300">{DESCRIPTIONS[alg]}</p>
+                <div className="mt-3 grid h-[170px] place-items-center rounded-lg bg-ink-950/50">
+                  <RoutePreview coords={routes[alg].coords} bounds={ctx.bounds} width={420} height={164} color={ALG_COLOR[alg]} roads={ctx.roadsSample} />
+                </div>
+                <div className="mt-3 flex items-baseline justify-between text-sm tabular">
+                  <span className="text-2xl font-semibold text-white">{km(runs[alg].best_distance_m)}</span>
+                  <span className="text-ink-400">{runs[alg].evaluations.toLocaleString("en-US")} evaluations · {(runs[alg].runtime_s * 1000).toFixed(0)} ms · seed 42</span>
+                </div>
+              </motion.div>
+            ))}
           </div>
         )}
         {beat >= 1 && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="panel p-4">
             <div className="mb-3 flex items-center justify-between">
-              <div className="label">{report.title} · {report.config.seeds.length} seeds · identical road matrices</div>
-              <div className="flex gap-1">
-                {report.instances.map((i) => (
-                  <button key={i.id} className={`btn !py-1 ${instance === i.id ? "btn-active" : ""}`} onClick={() => setInstance(i.id)}>
-                    {i.n_employees} employees
-                  </button>
-                ))}
-              </div>
+              <div className="label">{report.title} · {report.config.seeds.length} seeds · identical road matrices and budgets</div>
+              {picker}
             </div>
             {beat === 1 && <BenchmarkCharts report={report} instance={instance} show="quality" textScale={1.35} />}
             {beat === 2 && (
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-[1.4fr_1fr] gap-4">
+                <ConvergenceRace report={report} instance={instance} height={250} />
                 <BenchmarkCharts report={report} instance={instance} show="runtime" textScale={1.1} />
-                <ConvergenceRace report={report} instance={instance} height={230} />
               </div>
             )}
-            {beat >= 3 && (
-              <div className="grid grid-cols-[1.2fr_1fr] gap-6">
+            {beat === 3 && (
+              <div className="grid grid-cols-[1fr_1fr] gap-6">
+                <HeadToHead report={report} instance={instance} />
+                {bundle.sa_sensitivity && <SensitivityTable study={bundle.sa_sensitivity} compact />}
+              </div>
+            )}
+            {beat >= 4 && (
+              <div className="grid grid-cols-[1.25fr_1fr] gap-6">
                 <ul className="space-y-2 text-sm leading-relaxed text-ink-200">
                   {verdictText(report, instance).map((t, i) => (
-                    <motion.li key={i} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.25 }}>
-                      {t}
-                    </motion.li>
+                    <motion.li key={`${instance}-${i}`} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.2 }}>{t}</motion.li>
                   ))}
-                  {small && smallGa && smallLs && (
-                    <li className="text-ink-300">
-                      Where the true optimum is known ({small.n_employees} employees, Held-Karp {km(small.optimum_m!)}), the GA found it in {smallGa.optimal_hits}/{smallGa.runs} runs; 2-Opt's gap was{" "}
-                      {pct(smallLs.mean_gap_percent ?? 0, 2)}.
-                    </li>
-                  )}
-                  {largeGa && largeLs && (
-                    <li className="text-ink-300">
-                      On {large.n_employees} employees: GA best {km(largeGa.best_m)} / mean {km(largeGa.mean_m)} vs 2-Opt {km(largeLs.mean_m)}.
-                    </li>
-                  )}
+                  {sens && <li className="text-ink-300">{sens}</li>}
                 </ul>
                 <div className="rounded-xl border border-route/30 bg-route/5 p-4 text-sm leading-relaxed text-ink-200">
                   <div className="label !text-route">Conclusion</div>
                   <p className="mt-2">
-                    A genetic algorithm is not magic. It is a disciplined way to <b className="text-white">search</b> an impossibly large space: selection exploits what works,
-                    crossover recombines good building blocks, mutation keeps exploring.
+                    Neither algorithm is magic. Both turn an impossibly large search into a sequence of cheap, informed guesses on the same road matrix.
+                    The <b style={{ color: ALG_COLOR.genetic }}>GA</b> spreads its budget over a population and recombines good pieces of different routes;
+                    <b style={{ color: ALG_COLOR.simulated_annealing }}> Simulated Annealing</b> spends it all on one route, using temperature to trade exploration for exploitation over time.
                   </p>
                   <p className="mt-2">
-                    It reliably crushes blind search, but a well-chosen problem-specific heuristic can match or beat it — much faster. GAs shine when the objective gets
-                    messy (time windows, several buses, capacities) and no tailored heuristic exists. Always benchmark against strong baselines.
+                    On this problem, at this budget, the measurements above are the answer — per instance, with their uncertainty. Change the move, the schedule or the budget and the answer can change:
+                    always benchmark, with several seeds and a statistical test.
                   </p>
                 </div>
               </div>

@@ -124,11 +124,10 @@ export function ChapterThree({ ctx, beat, playing, speed }: ChapterProps) {
                 </label>
                 <p className="mt-2 text-xs text-ink-400">
                   {(() => {
-                    const bf = ctx.bundle.benchmark.aggregates.find((a) => a.algorithm === "brute_force");
-                    const inst = bf && ctx.bundle.benchmark.instances.find((i) => i.id === bf.instance);
-                    if (!bf || !inst) return null;
-                    const rate = bf.mean_evaluations / bf.mean_runtime_s;
-                    return `Measured for scale: our backend's brute force checked all ${bf.mean_evaluations.toLocaleString("en-US")} orders of ${inst.n_employees} employees in ${(bf.mean_runtime_s * 1000).toFixed(0)} ms (≈${(rate / 1e6).toFixed(2)} million routes/s). At that rate, ${n} employees: ${humanTime(f, rate)}.`;
+                    const ga = ctx.bundle.ga.summary;
+                    if (!ga.runtime_s) return null;
+                    const rate = ga.evaluations / ga.runtime_s;
+                    return `Measured for scale: during the recorded Genetic Algorithm run our backend scored ${ga.evaluations.toLocaleString("en-US")} complete routes in ${(ga.runtime_s * 1000).toFixed(0)} ms (≈${Math.round(rate).toLocaleString("en-US")} routes/s, including the GA's own work). At that rate, checking every order of ${n} employees: ${humanTime(f, rate)}.`;
                   })()}
                 </p>
               </motion.div>

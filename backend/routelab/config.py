@@ -25,8 +25,7 @@ class Limits:
     max_history_generations: int = 2000
     max_benchmark_seeds: int = 30
     max_benchmark_seconds: float = 300.0
-    max_brute_force_employees: int = 9
-    max_exact_employees: int = 13
+    max_exact_employees: int = 13  # Held-Karp reference optimum for optimality gaps
     max_concurrent_jobs: int = 2
 
 
